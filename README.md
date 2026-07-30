@@ -1,107 +1,83 @@
-# NymoFlow — Bitácora de arranque técnico
+# NymoFlow
 
-Log de lo ejecutado siguiendo el plan de `inicio Proyecto/NymoFlow — Plan de arranque técnico.pdf`.
-Se actualiza en cada sesión para que la siguiente tenga contexto completo.
+NymoFlow es una linea de negocio de SystecNova enfocada en productividad, automatizacion e inteligencia aplicada al trabajo real.
 
-## Etapa 00 · Cuenta madre — documentada, no verificada
-- Gmail del proyecto: `nymo.admin@gmail.com` (según el PDF, ya creada)
-- Pendiente confirmar en sesión: 2FA activo y contraseña guardada en Bitwarden compartido
+No nace para vender "clases de IA".
 
-## Etapa 01 · Cuentas de servicio — parcial
-- **GitHub**: ✅ hecho (2026-07-30). Organización `NymoFlow` creada bajo la cuenta personal de Daniel (`DannyRojas18`) — se prefirió Organization sobre una cuenta compartida con contraseña única, porque permite que cada persona (Daniel, Sergio) tenga su propio login y ambos sean "Owner" sin depender de una sola contraseña. Repo privado creado: `github.com/NymoFlow/nymoflow`, primer commit subido (`README.md`, `schema.sql`, PDF del plan). `gh` CLI instalado localmente vía Homebrew y autenticado como `DannyRojas18`.
-  - Pendiente: Sergio crear su propia cuenta de GitHub e invitarlo como **Owner** de la organización `NymoFlow`
-  - `.gitignore` creado: excluye `.claude/`, `.env`, `.DS_Store` — importante, `.claude/settings.local.json` tenía el token admin de Vaultwarden en texto plano (quedó ahí por un comando `curl` autorizado en sesión), nunca se subió al repo
-- Anthropic Console, Meta/WhatsApp o Twilio: aún pendientes
+Nace para resolver una promesa mucho mas clara:
 
-## Etapa 02 · Servidor — ✅ COMPLETA (2026-07-29)
-- Proveedor: **Contabo**
-- Plan: Cloud VPS 10 NVMe — 4 vCPU, 8GB RAM, 75GB NVMe (specs mínimas del plan: 2 vCPU/4GB — superadas)
-- SO: **Ubuntu 24.04 LTS** (recomendado sobre 22.04 del plan original por mayor ventana de soporte; el plan quedó desactualizado en ese punto)
-- IP: `161.97.123.182`
-- Acceso SSH:
-  - Llave dedicada generada en esta máquina: `~/.ssh/nymoflow_server` (ed25519, sin passphrase)
-  - Llave pública instalada en el servidor vía `ssh-copy-id` (usando la contraseña root inicial de Contabo, ya invalidada)
-  - **Login por contraseña deshabilitado** en el servidor (`/etc/ssh/sshd_config.d/00-nymoflow-hardening.conf`: `PasswordAuthentication no`, `PermitRootLogin prohibit-password`). Verificado que la contraseña root ya no autentica.
-  - Backup de la llave privada: pendiente de confirmar que se guardó en Bitwarden compartido (se mostró el contenido en el chat de la sesión del 2026-07-29 para que el usuario la copiara)
-  - Respaldo adicional si se pierde el acceso SSH: consola web de Contabo (VNC/serial), entra con el login de la cuenta madre, no depende de la llave
+**ayudar a personas y empresas a hacer en 4 horas lo que hoy les toma 8, reduciendo tareas manuales, errores y retrabajo.**
 
-### Pendientes de Etapa 02
-- [x] Confirmar que la llave privada quedó guardada — guardada en Vaultwarden (2026-07-29)
-- [ ] Rotar la contraseña root desde el panel de Contabo (quedó expuesta en el chat; ya no sirve para SSH pero sigue siendo válida para la consola VNC de emergencia)
-- [ ] Generar y agregar la llave pública de Sergio a `authorized_keys` cuando la tenga, para que tenga acceso SSH propio
+## Idea central
 
-## Etapa 03 · Dominio — ✅ COMPLETA (2026-07-29)
-- Dominio comprado: **nymoflow.com** (registrador: Hostinger)
-- Decisión: `.com` en vez de `.co` — comparado en Porkbun, `.co` resultó ~3x más caro en renovación ($31.20/año vs $11.08/año de `.com`); el plan original recomendaba `.co` pero esa suposición estaba desactualizada
-- Estructura: subdominio `app.nymoflow.com` para n8n (siguiendo el patrón del plan original), dejando la raíz `nymoflow.com` libre para una futura landing page
-- Registro DNS creado: `A app.nymoflow.com → 161.97.123.182`, TTL 14400
-- Propagación verificada (resuelve correcto en DNS local, Google DNS 8.8.8.8, Cloudflare 1.1.1.1)
-- Nota: el registro `A @ → 2.57.91.91` (raíz) es la página de parking por defecto de Hostinger — confirmado, `nymoflow.com` la muestra tal cual. No se toca por ahora.
+El producto no debe depender de una tecnologia puntual como ChatGPT, Claude, n8n o MCP.
 
-### Pendientes futuros (no bloquean el arranque técnico)
-- [ ] Diseñar página de "construyendo / próximamente" para `nymoflow.com` mientras no hay landing definitiva
-- [ ] Diseñar la página principal de NymoFlow (marketing/landing)
+La tecnologia cambia.
 
-## Etapa 04 · Instalar el stack (Docker + n8n + Postgres + Caddy) — ✅ COMPLETA (2026-07-29)
-- Docker instalado en el servidor vía script oficial (`get.docker.com`)
-- Estructura creada en `/opt/flow/`: `docker-compose.yml`, `.env`, `caddy/Caddyfile`, `postgres-data/`, `n8n-data/`, `caddy-data/`
-- Secretos generados y guardados en `/opt/flow/.env` en el servidor (permisos 600, no está en ningún repo/git):
-  - `POSTGRES_USER=n8n_flow`
-  - `POSTGRES_PASSWORD` — generado con `openssl rand -base64 24`
-  - `N8N_ENCRYPTION_KEY` — generado con `openssl rand -hex 32`
-  - Respaldado en Vaultwarden (2026-07-29), junto con `ADMIN_TOKEN` y `TENANT_INTEGRATIONS_ENC_KEY` agregados después
-- `docker-compose.yml` y `Caddyfile` ajustados al dominio real: `app.nymoflow.com` (no `app.nymoflow.co` del ejemplo original del plan)
-- Stack levantado con `docker compose up -d` — los 3 contenedores (`flow-postgres-1`, `flow-n8n-1`, `flow-caddy-1`) corriendo
-- **Bug encontrado y resuelto**: n8n arrancaba con `EACCES: permission denied` en `/home/node/.n8n/config` porque el volumen `./n8n-data` quedó con dueño `root` (creado por `mkdir` como root) pero el proceso de n8n corre como usuario `node` (UID 1000) dentro del contenedor. Se corrigió con `chown -R 1000:1000 /opt/flow/n8n-data` y reinicio del contenedor.
-- Verificado: `https://app.nymoflow.com` responde `HTTP/2 200` con certificado válido emitido automáticamente por Caddy (Let's Encrypt)
-- **Corregido**: `WEBHOOK_URL` migrado a `N8N_WEBHOOK_URL` en `docker-compose.yml`, contenedor recreado, verificado `HTTP/2 200` de nuevo y deprecation desaparecida del log.
-- **Decisión tomada sobre el warning de Python 3**: la imagen oficial `n8nio/n8n` es un "Docker Hardened Image" (Alpine) sin gestor de paquetes (`apk` no existe en el contenedor) — no se puede instalar Python 3 en runtime. Instalarlo requeriría un Dockerfile custom multi-stage o cambiar a una imagen no-hardened (baja la seguridad). Se decidió dejar el warning tal cual: es solo informativo, el flujo no usa Python (nodo 8 calcula todo en JS).
-- **Verificado end-to-end (2026-07-29)**: cuenta owner creada en `https://app.nymoflow.com/setup` (usuario `nymo.admin@gmail.com`, contraseña generada y guardada en Vaultwarden como "NymoFlow - n8n Owner Account"), encuesta de bienvenida completada, dashboard cargando en `app.nymoflow.com/home/workflows`. No solo responde HTTP 200 — la app funciona de verdad con login real.
+El dolor del cliente no:
 
-## Infraestructura adicional · Vaultwarden (gestor de contraseñas) — ✅ INSTALADO (2026-07-29)
-No es una etapa del plan original, pero se agregó como alternativa gratuita/self-hosted a Bitwarden Cloud (que limita orgs compartidas a 2 usuarios en el plan gratis; Vaultwarden no tiene ese límite y no cuesta extra porque corre en el mismo servidor).
-- Subdominio: `vault.nymoflow.com` → registro A creado en Hostinger, propagado y verificado
-- Contenedor `vaultwarden/server:latest` agregado a `/opt/flow/docker-compose.yml`, mismo stack/red que n8n
-- `ADMIN_TOKEN` generado como hash Argon2id (`docker run vaultwarden/server /vaultwarden hash`), guardado en `/opt/flow/.env` con los `$` escapados como `$$` (requerido por la interpolación de variables de Docker Compose)
-- Caddy configurado con un segundo site block para `vault.nymoflow.com`, HTTPS verificado (`HTTP/2 200`)
-- Datos persistidos en `/opt/flow/vw-data` (dueño `1000:1000`, mismo ajuste de permisos que n8n-data)
-- Panel admin en `https://vault.nymoflow.com/admin` (usa el `ADMIN_TOKEN` en texto plano, no el hash, para entrar — Vaultwarden lo valida contra el hash guardado)
-- **Cuentas creadas y verificadas (2026-07-29)**: `daniel-rojas@outlook.com` y `sergio.cubillos@outlook.com`, confirmado vía `/admin/users`
-- **`SIGNUPS_ALLOWED` desactivado (2026-07-29)**: `docker-compose.yml` actualizado a `"false"`, contenedor recreado, verificado con `docker exec ... printenv SIGNUPS_ALLOWED` → `false`. Registro cerrado.
-- **✅ Credenciales respaldadas (2026-07-29)**: Organization creada, Sergio invitado, y los 4 ítems guardados: llave SSH privada, `.env` completo del servidor, ADMIN_TOKEN en texto plano, y el login root de Contabo. Verificado que README/schema.sql nunca tuvieron secretos en texto plano — nada que limpiar del repo.
-- **Pendiente**: rotar la contraseña root de Contabo desde su panel (quedó expuesta en el chat de esta sesión antes de guardarse en Vaultwarden) — una vez rotada, actualizar el ítem en Vaultwarden con la contraseña nueva.
+- perder tiempo en tareas repetitivas
+- copiar y pegar informacion entre sistemas
+- organizar facturas, contratos, correos y Excel
+- depender de una persona para procesos operativos
+- tardar horas en analisis, reportes o documentacion
 
-## Etapa 05 · Base de datos (schema) — ✅ COMPLETA (2026-07-29)
-- Schema fuente versionado en `schema.sql` en la raíz del repo (copia del original del PDF + 1 tabla aditiva)
-- **Tabla aditiva `entity_relations`**: no estaba en el plan original. Se agregó tras discutir que el modelo debe soportar verticales muy distintas (contabilidad de terceros, ganadería, mayoreo, menudeo) sin tocar el schema por cada una. Guarda relaciones/jerarquías tipadas entre entidades del mismo tenant (`parent_entity_id`, `child_entity_id`, `relation_type`) — cubre casos como "cliente contable → sus cuentas contables", "lote de ganado → animales individuales", "categoría → SKU", sin necesitar una tabla nueva por cada tipo de jerarquía.
-- Índices agregados (no estaban en el plan original) sobre `entities.tenant_id`, `events(entity_id, event_date)`, `events.tenant_id`, y ambos lados de `entity_relations` — necesarios para que las agregaciones del nodo 8 del flujo (sumas/promedios por entidad y rango de fechas) sean rápidas.
-- **Decisión de arquitectura importante**: la base de datos del negocio se separó de la base operativa de n8n. El plan original ponía todo en una sola base `flow` compartida con las ~115 tablas internas de n8n (workflows, executions, credentials, etc.). Se decidió crear una base nueva, **`nymoflow`**, exclusiva para las 7 tablas del negocio (`tenants`, `entities`, `events`, `conversations`, `tenant_users`, `source_mappings`, `entity_relations`). n8n sigue usando `flow` para sí mismo. Razón: separar el ciclo de vida operativo de n8n (que puede migrar/limpiarse en upgrades) de los datos reales del negocio de los clientes.
-- Mismo usuario Postgres (`n8n_flow`, credenciales en `/opt/flow/.env`) es dueño de ambas bases — no se creó un usuario separado por ahora.
-- **Importante para la Etapa 07**: el nodo Postgres de n8n para las queries de negocio debe apuntar a la base `nymoflow`, no a `flow`.
+Por eso la marca correcta es una marca de resultado, no de herramienta.
 
-### Extensión: integraciones de correo/agenda por cliente (2026-07-29)
-Se planteó si el diseño soporta que un cliente (tenant) conecte su propio correo o calendario (Gmail, Google Calendar, Outlook). Es posible sin rediseñar nada — se agregó 1 tabla nueva:
-- **`tenant_integrations`**: guarda la conexión OAuth de cada tenant a un servicio externo (`provider`, `account_email`, `access_token`, `refresh_token`, `token_expires_at`, `scopes`, `status`, `connected_by`). **Los tokens deben cifrarse a nivel de aplicación antes de insertarse — hoy la columna es TEXT plano, falta implementar el cifrado cuando se construya esta funcionalidad.**
-- El contenido de los correos/citas en sí **no** tiene tabla propia — se reutiliza `events` (`event_type = 'correo_recibido'` / `'cita_agendada'`, con hora/asistentes/remitente en `metadata` JSONB), siguiendo el mismo patrón genérico del resto del schema.
-- Pendiente de implementar (no bloquea el piloto actual): el flujo real en n8n que autoriza vía OAuth por tenant, y la rama nueva en el Switch (nodo 5) para intents de correo/agenda.
+`NymoFlow` funciona porque habla de flujo, continuidad, automatizacion y orden operacional.
 
-### Revisión del modelo de datos y correcciones (2026-07-29)
-Se generó un artifact con el diagrama ER completo (ver enlace en el chat de esa sesión) y de ahí salieron 4 observaciones. 3 se corrigieron de inmediato, la 4ta ya estaba resuelta:
-1. **`source_mappings` sin PK** → corregido: se agregó columna `id UUID PRIMARY KEY DEFAULT gen_random_uuid()`
-2. **`events.event_date` sin hora** → corregido de forma aditiva: se agregó columna opcional `event_time TIME`, sin tocar el significado de `event_date` (sigue siendo "el día", usado para las agregaciones por rango de fechas del nodo 8)
-3. **Tokens OAuth en texto plano** → corregido: se habilitó la extensión `pgcrypto` en la base `nymoflow`, y `tenant_integrations.access_token`/`refresh_token` pasaron de `TEXT` a `BYTEA` cifrados con `pgp_sym_encrypt`. Llave nueva `TENANT_INTEGRATIONS_ENC_KEY` generada con `openssl rand -hex 32`, guardada en `/opt/flow/.env` (nunca en la base de datos). Roundtrip de cifrado/descifrado probado y verificado.
-4. **Separación `nymoflow`/`flow`** → ya estaba resuelto desde que se creó la base (ver arriba), era solo una nota informativa.
-- `schema.sql` actualizado para reflejar las 3 correcciones — sigue siendo la fuente de verdad completa del schema.
-## Etapa 06 · WhatsApp — no iniciada
-## Etapa 07 · Credenciales en n8n — no iniciada
-## Etapa 08 · Primer flujo (piloto) — no iniciada
-## Etapa 09 · Validación real — no iniciada
+## Que vende realmente
 
----
+NymoFlow no vende "IA".
 
-## Notas de seguridad
-- Nunca commitear contraseñas, llaves privadas ni tokens a este repo. Este README solo referencia dónde están guardados (Bitwarden), nunca su contenido.
-- Si en algún momento se pega una credencial real en el chat con Claude, tratarla como comprometida y rotarla, aunque ya no se use activamente.
+Vende cuatro resultados:
 
-## Próximos pasos sugeridos
-Seguir con Etapa 05 (schema de base de datos) — pendiente de decidir con el usuario en la próxima sesión. También quedan pendientes sueltos: backup de secretos en Vaultwarden/Bitwarden, rotar contraseña root de Contabo, llave SSH de Sergio.
+1. Recuperacion de tiempo.
+2. Estandarizacion de procesos.
+3. Disminucion de errores manuales.
+4. Capacidad de escalar sin contratar mas personas de inmediato.
+
+## Tesis de negocio
+
+El mejor dinero no esta en perseguir vistas ni en producir contenido todos los dias.
+
+El dinero principal esta en:
+
+- diagnosticos pagados
+- implementaciones cerradas
+- talleres grupales
+- consultoria especializada
+
+Las redes sociales solo son un canal de adquisicion y confianza.
+
+## Documentos del proyecto
+
+Este README es el único índice de documentación estratégica — no hay otro archivo con esa lista, para no duplicar. El progreso real de infraestructura (día a día, verificado) vive aparte, en [`BITACORA.md`](./BITACORA.md).
+
+**Estrategia y ejecución**
+- [docs/01-vision-y-posicionamiento.md](./docs/01-vision-y-posicionamiento.md)
+- [docs/02-oferta-y-monetizacion.md](./docs/02-oferta-y-monetizacion.md)
+- [docs/03-cliente-ideal-y-casos.md](./docs/03-cliente-ideal-y-casos.md)
+- [docs/04-canales-y-contenido.md](./docs/04-canales-y-contenido.md)
+- [docs/05-roadmap-90-dias.md](./docs/05-roadmap-90-dias.md)
+
+**Técnico** (interno, no usar este lenguaje frente al cliente — ver `docs/reglas-de-escritura.md`)
+- [docs/06-arquitectura-tecnica.md](./docs/06-arquitectura-tecnica.md) — la arquitectura completa: capas, modelo de datos, módulos, infraestructura, costos, instalación
+- [docs/07-plan-de-trabajo-tecnico.md](./docs/07-plan-de-trabajo-tecnico.md) — checklist de arranque para Daniel y Sergio
+- [schema.sql](./schema.sql) — schema Postgres ejecutable, debe mantenerse igual a la sección 3 de `06-arquitectura-tecnica.md`
+- [BITACORA.md](./BITACORA.md) — log real de lo ejecutado en el servidor, sesión por sesión, con lo que sí quedó corriendo y lo que sigue pendiente
+
+**Referencia y material comercial**
+- [docs/guia-referencia.md](./docs/guia-referencia.md) — FAQ, objeciones, respuestas listas para el cliente
+- [docs/reglas-de-escritura.md](./docs/reglas-de-escritura.md) — cómo escribir para redes y materiales de cliente
+- [docs/taller-pdf-a-tabla.md](./docs/taller-pdf-a-tabla.md) — guion completo del primer taller
+- [material-comercial/NymoFlow.html](./material-comercial/NymoFlow.html) y `material-comercial/presentacion-contactos.html` — brochure y presentación, ya con el logo y texto en NymoFlow. Para tener el PDF: abrir el `.html` en Chrome → Ctrl+P
+- [inicio Proyecto/NymoFlow — Plan de arranque técnico.pdf](./inicio%20Proyecto/NymoFlow%20%E2%80%94%20Plan%20de%20arranque%20t%C3%A9cnico.pdf) — snapshot histórico del plan (2026-07-27), superado por `docs/07-plan-de-trabajo-tecnico.md`. Se conserva como referencia de cómo arrancó el proyecto, no como fuente de verdad.
+
+## Principio rector
+
+Cada oferta, pieza de contenido o servicio debe pasar este filtro:
+
+**Esto reduce trabajo manual y aumenta valor economico para el cliente de forma medible?**
+
+Si la respuesta es no, no entra en NymoFlow.

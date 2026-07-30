@@ -1,0 +1,472 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>NymoFlow — Brochure</title>
+<link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;600;700;900&display=swap" rel="stylesheet">
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+
+  :root {
+    --teal:        #00B8B4;
+    --teal-dark:   #009490;
+    --teal-light:  #00D4CF;
+    --navy:        #152238;
+    --navy-mid:    #1D3050;
+    --navy-light:  #243a63;
+    --blanco:      #FFFFFF;
+    --gris:        #F2F8F8;
+    --texto:       #2C2C2C;
+  }
+
+  body {
+    font-family: 'Outfit', 'Segoe UI', Arial, sans-serif;
+    color: var(--texto);
+    background: var(--blanco);
+    width: 210mm;
+    min-height: 297mm;
+    margin: 0 auto;
+  }
+
+  /* ── PORTADA ── */
+  .portada {
+    background: var(--navy);
+    padding: 48px 48px 44px;
+    position: relative;
+    overflow: hidden;
+  }
+  .portada::before {
+    content: '';
+    position: absolute;
+    top: -80px; right: -80px;
+    width: 380px; height: 380px;
+    border-radius: 50%;
+    background: var(--teal);
+    opacity: 0.06;
+  }
+  .portada::after {
+    content: '';
+    position: absolute;
+    bottom: -50px; left: 30px;
+    width: 220px; height: 220px;
+    border-radius: 50%;
+    background: var(--teal);
+    opacity: 0.04;
+  }
+
+  /* Logo textual */
+  .logo-wrap {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    margin-bottom: 24px;
+  }
+  .logo-s {
+    width: 54px; height: 54px;
+    background: linear-gradient(145deg, var(--teal-light) 0%, var(--navy-mid) 100%);
+    border-radius: 50%;
+    display: flex; align-items: center; justify-content: center;
+    font-size: 30px; font-weight: 900;
+    color: var(--blanco);
+    position: relative;
+    flex-shrink: 0;
+  }
+  .logo-s::after {
+    content: '°';
+    position: absolute;
+    top: 4px; right: 6px;
+    font-size: 11px;
+    color: var(--teal-light);
+  }
+  .logo-nombre {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .logo-systec {
+    font-size: 26px;
+    font-weight: 900;
+    letter-spacing: 2px;
+    text-transform: uppercase;
+    color: var(--blanco);
+    line-height: 1;
+  }
+  .logo-flow-tag {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .logo-flow {
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 4px;
+    text-transform: uppercase;
+    color: var(--teal);
+    border: 1.5px solid var(--teal);
+    padding: 2px 8px;
+    border-radius: 3px;
+    line-height: 1.4;
+  }
+
+  .linea-teal {
+    width: 50px; height: 3px;
+    background: var(--teal);
+    border-radius: 2px;
+    margin: 4px 0 20px;
+  }
+
+  .slogan {
+    font-size: 20px;
+    font-weight: 300;
+    color: rgba(255,255,255,0.65);
+    letter-spacing: 0.3px;
+  }
+  .slogan strong { color: var(--blanco); font-weight: 700; }
+  .slogan span { color: var(--teal); font-weight: 600; }
+
+  .portada-desc {
+    margin-top: 16px;
+    font-size: 13.5px;
+    color: rgba(255,255,255,0.55);
+    max-width: 400px;
+    line-height: 1.75;
+    font-weight: 300;
+  }
+
+  /* ── BARRA DEGRADADO ── */
+  .barra {
+    height: 4px;
+    background: linear-gradient(to right, var(--teal), var(--navy));
+  }
+
+  /* ── SECCIONES ── */
+  .sec { padding: 36px 48px; }
+  .sec-gris { background: var(--gris); }
+  .sec-navy { background: var(--navy); color: var(--blanco); }
+
+  .etiqueta {
+    font-size: 10px; font-weight: 700;
+    letter-spacing: 3px; text-transform: uppercase;
+    color: var(--teal); margin-bottom: 6px;
+  }
+  .sec-navy .etiqueta { color: rgba(0,184,180,0.7); }
+
+  h2 {
+    font-size: 22px; font-weight: 700;
+    color: var(--navy); margin-bottom: 14px; line-height: 1.2;
+  }
+  .sec-navy h2 { color: var(--blanco); }
+
+  p {
+    font-size: 13.5px; line-height: 1.75;
+    color: #4A5A6A; margin-bottom: 10px;
+  }
+  .sec-navy p { color: rgba(255,255,255,0.65); }
+
+  /* ── GRID ANTES/DESPUÉS ── */
+  .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-top: 20px; }
+
+  .antes {
+    background: #F0F2F5; border-radius: 8px; padding: 20px;
+  }
+  .despues {
+    background: var(--navy); border-radius: 8px; padding: 20px;
+  }
+  .sub-label {
+    font-size: 10px; font-weight: 700; letter-spacing: 2px;
+    text-transform: uppercase; margin-bottom: 10px;
+  }
+  .antes .sub-label { color: #9AA3AF; }
+  .despues .sub-label { color: var(--teal); }
+
+  ul.lista { padding-left: 16px; }
+  ul.lista li {
+    font-size: 13px; line-height: 2.1;
+  }
+  .antes ul.lista li { color: #5A6A7A; }
+  .despues ul.lista li { color: rgba(255,255,255,0.7); }
+
+  /* ── CARDS SERVICIOS ── */
+  .grid2-cards { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-top: 20px; }
+
+  .card {
+    background: var(--blanco);
+    border-radius: 8px;
+    padding: 20px;
+    border-top: 3px solid var(--teal);
+    box-shadow: 0 2px 10px rgba(0,0,0,0.07);
+  }
+  .nivel {
+    font-size: 9px; font-weight: 700; letter-spacing: 2.5px;
+    text-transform: uppercase; color: var(--teal); margin-bottom: 4px;
+  }
+  .card h3 {
+    font-size: 15px; font-weight: 700;
+    color: var(--navy); margin-bottom: 6px;
+  }
+  .card p { font-size: 12.5px; color: #5A6A7A; margin: 0; line-height: 1.6; }
+  .precio {
+    display: inline-block; margin-top: 10px;
+    font-size: 12px; font-weight: 600; color: var(--teal-dark);
+    background: rgba(0,184,180,0.08);
+    padding: 3px 10px; border-radius: 20px;
+  }
+
+  /* ── CASOS DE USO ── */
+  .caso { display: flex; gap: 14px; margin-bottom: 16px; align-items: flex-start; }
+  .caso-dot {
+    min-width: 36px; height: 36px;
+    background: linear-gradient(135deg, var(--teal), var(--navy-mid));
+    border-radius: 8px;
+    display: flex; align-items: center; justify-content: center;
+    font-size: 16px; color: var(--blanco);
+  }
+  .caso-texto h4 { font-size: 14px; font-weight: 700; color: var(--navy); margin-bottom: 2px; }
+  .caso-texto p { font-size: 12.5px; color: #5A6A7A; margin: 0; line-height: 1.6; }
+
+  /* ── STATS ── */
+  .stats { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 16px; margin-top: 24px; }
+  .stat { text-align: center; }
+  .stat-num { font-size: 38px; font-weight: 900; color: var(--teal); line-height: 1; margin-bottom: 4px; }
+  .stat-txt { font-size: 12px; color: rgba(255,255,255,0.55); line-height: 1.4; }
+
+  /* ── CTA ── */
+  .cta {
+    background: linear-gradient(135deg, var(--teal-dark), var(--teal));
+    padding: 32px 48px;
+    display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 16px;
+  }
+  .cta h3 { font-size: 18px; font-weight: 700; color: var(--blanco); margin-bottom: 4px; }
+  .cta p { font-size: 13px; color: rgba(255,255,255,0.85); margin: 0; }
+  .cta-right p { color: rgba(255,255,255,0.85); font-size: 13px; margin: 2px 0; text-align: right; }
+  .cta-right strong { color: var(--blanco); font-size: 15px; }
+
+  /* ── FOOTER ── */
+  .footer {
+    background: #0D1A2E; padding: 14px 48px;
+    display: flex; justify-content: space-between; align-items: center;
+  }
+  .footer p { font-size: 11px; color: rgba(255,255,255,0.3); margin: 0; }
+  .footer-marca { font-size: 12px; font-weight: 700; color: rgba(255,255,255,0.4); letter-spacing: 1px; text-transform: uppercase; }
+  .footer-marca span { color: var(--teal); }
+
+  @media print {
+    body { width: 100%; }
+    * { -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; }
+  }
+</style>
+</head>
+<body>
+
+<!-- PORTADA -->
+<div class="portada">
+  <div class="logo-wrap">
+    <div class="logo-s">N</div>
+    <div class="logo-nombre">
+      <div class="logo-systec">NYMO</div>
+      <div class="logo-flow-tag">
+        <span class="logo-flow">FLOW</span>
+      </div>
+    </div>
+  </div>
+  <div class="linea-teal"></div>
+  <div class="slogan"><strong>Automatiza.</strong> <span>Analiza.</span> Crece.</div>
+  <p class="portada-desc">
+    Llevamos 11 años trabajando con software y datos. Ahora ponemos esa experiencia al servicio de profesionales y empresas que quieren tomar mejores decisiones — sin analistas de datos, sin ingenieros, sin complicaciones técnicas.
+  </p>
+</div>
+
+<div class="barra"></div>
+
+<!-- QUÉ ES -->
+<div class="sec">
+  <div class="etiqueta">Nuestra propuesta</div>
+  <h2>¿Qué es NymoFlow?</h2>
+  <p>
+    Imagina que cualquier persona de tu empresa puede preguntar: <strong>"¿Cómo van las ventas este mes?"</strong> o <strong>"¿Qué clientes no han vuelto a comprar?"</strong> — sin saber nada técnico, sin fórmulas, sin buscar en archivos — y recibir la respuesta en segundos con los datos reales de tu negocio.
+  </p>
+  <p>
+    Y si necesitas otro dato o un corte diferente, lo preguntas en el momento. Cuando quieras, como quieras. Eso es NymoFlow: automatización e inteligencia artificial que trabaja sobre lo que ya tienes.
+  </p>
+
+  <div class="grid2">
+    <div class="antes">
+      <div class="sub-label">Sin NymoFlow</div>
+      <ul class="lista">
+        <li>Abrir archivo por archivo</li>
+        <li>Copiar datos a mano</li>
+        <li>Esperar al analista</li>
+        <li>Errores en consolidaciones</li>
+        <li>Decisiones lentas o sin datos</li>
+      </ul>
+    </div>
+    <div class="despues">
+      <div class="sub-label">Con NymoFlow</div>
+      <ul class="lista">
+        <li>Procesos que corren solos</li>
+        <li>Datos consolidados al instante</li>
+        <li>Preguntas en lenguaje natural</li>
+        <li>Resultados consistentes</li>
+        <li>Decisiones inmediatas</li>
+      </ul>
+    </div>
+  </div>
+</div>
+
+<div class="barra"></div>
+
+<!-- COSTO DE INACCIÓN -->
+<div class="sec">
+  <div class="etiqueta">El costo real del problema</div>
+  <h2>¿Cuánto te cuesta <em style="color:var(--teal-dark);font-style:normal;">no</em> hacer nada?</h2>
+  <p>Cada semana que un proceso sigue siendo manual es una semana de tiempo perdido, errores acumulados y decisiones tomadas sin información suficiente.</p>
+  <div class="grid2" style="margin-top:18px;">
+    <div class="antes">
+      <div class="sub-label">Lo que parece pequeño</div>
+      <ul class="lista">
+        <li>3 horas/semana en consolidar datos</li>
+        <li>1 error mensual en reportes</li>
+        <li>2 días para tener un análisis listo</li>
+        <li>1 persona dedicada a tareas repetitivas</li>
+      </ul>
+    </div>
+    <div class="despues">
+      <div class="sub-label">Lo que realmente cuesta</div>
+      <ul class="lista">
+        <li>156 horas al año = casi 4 semanas laborales perdidas</li>
+        <li>Decisiones tomadas con datos incompletos o desactualizados</li>
+        <li>Oportunidades que se pierden por lentitud en la información</li>
+        <li>Procesos que consumen tiempo que podría ir a lo que importa</li>
+      </ul>
+    </div>
+  </div>
+</div>
+
+<div class="barra"></div>
+
+<!-- SERVICIOS -->
+<div class="sec sec-gris">
+  <div class="etiqueta">Lo que hacemos</div>
+  <h2>Tres formas de trabajar juntos</h2>
+  <p style="margin-bottom:20px; font-size:13px; color:#5A6A7A;">Cada empresa es diferente. Elige el nivel que corresponde a tu situación — o empieza con el diagnóstico para saberlo con certeza.</p>
+
+  <div style="display:grid; grid-template-columns:1fr 1fr 1fr; gap:14px; margin-top:4px;">
+
+    <div class="card" style="border-top:3px solid #9AA3AF; opacity:0.85;">
+      <div class="nivel" style="color:#9AA3AF;">Exploración</div>
+      <h3>Diagnóstico NymoFlow</h3>
+      <p>Sesión estructurada donde mapeamos tus procesos y entregamos un plan de automatización priorizado. Previo formulario de contexto.</p>
+      <span class="precio" style="color:#6A7A8A; background:rgba(0,0,0,0.05);">Desde $400.000 COP</span>
+    </div>
+
+    <div class="card" style="border-top:4px solid var(--teal); box-shadow:0 4px 20px rgba(0,184,180,0.15); position:relative;">
+      <div style="position:absolute;top:-10px;left:50%;transform:translateX(-50%);background:var(--teal);color:#fff;font-size:9px;font-weight:700;letter-spacing:2px;padding:3px 10px;border-radius:20px;white-space:nowrap;">MÁS ELEGIDO</div>
+      <div class="nivel">Implementación</div>
+      <h3>NymoFlow Profesional</h3>
+      <p>Construimos e implementamos el flujo de automatización en tu negocio. Entregamos funcionando en 2–3 semanas. Soporte mensual opcional.</p>
+      <span class="precio">Desde $2.000.000 COP</span>
+      <div style="font-size:10px;color:#9AA3AF;margin-top:6px;">+ soporte mensual desde $400K</div>
+    </div>
+
+    <div class="card" style="border-top:3px solid var(--navy-mid);">
+      <div class="nivel" style="color:var(--navy-mid);">Transformación</div>
+      <h3>NymoFlow Business</h3>
+      <p>Agentes de IA conectados a todos tus datos. Tu equipo pregunta en lenguaje natural, el sistema responde con información real del negocio.</p>
+      <span class="precio" style="color:var(--navy-mid); background:rgba(27,45,80,0.07);">Desde $6.000.000 COP</span>
+      <div style="font-size:10px;color:#9AA3AF;margin-top:6px;">+ soporte mensual desde $800K</div>
+    </div>
+
+  </div>
+
+  <p style="font-size:11px; color:#9AA3AF; margin-top:16px; line-height:1.6;">
+    * Los precios varían según la complejidad del proceso, las fuentes de datos y el número de integraciones requeridas. Las licencias de plataformas de IA e infraestructura se definen en propuesta según el uso del cliente.
+  </p>
+</div>
+
+<div class="barra"></div>
+
+<!-- CASOS DE USO -->
+<div class="sec">
+  <div class="etiqueta">Casos de uso</div>
+  <h2>Situaciones donde aplicamos esto</h2>
+
+  <div class="caso">
+    <div class="caso-dot">🤖</div>
+    <div class="caso-texto">
+      <h4>"¿Cómo van las ventas este mes?" — respondido en segundos</h4>
+      <p>Cualquier persona del equipo pregunta en español. El agente consulta los datos reales del negocio y responde al instante. Sin reportes manuales, sin esperar al analista, sin fórmulas.</p>
+    </div>
+  </div>
+  <div class="caso">
+    <div class="caso-dot">📧</div>
+    <div class="caso-texto">
+      <h4>Correos, seguimientos y cobros que se gestionan solos</h4>
+      <p>Recordatorios de pago, seguimiento a clientes, respuestas a preguntas frecuentes — el sistema los maneja automáticamente según las reglas de tu negocio.</p>
+    </div>
+  </div>
+  <div class="caso">
+    <div class="caso-dot">📊</div>
+    <div class="caso-texto">
+      <h4>Reportes listos sin que nadie los arme</h4>
+      <p>Datos dispersos en Excel, correo o sistemas → reporte consolidado y actualizado, listo cuando lo necesitas. Sin copiar, sin pegar, sin errores.</p>
+    </div>
+  </div>
+  <div class="caso">
+    <div class="caso-dot">⚙️</div>
+    <div class="caso-texto">
+      <h4>Procesos repetitivos que corren solos</h4>
+      <p>Facturas, inventario, agendamiento, actualizaciones de datos — cualquier tarea que tu equipo repite igual cada semana es candidata a automatizarse.</p>
+    </div>
+  </div>
+</div>
+
+<div class="barra"></div>
+
+<!-- POR QUÉ NOSOTROS -->
+<div class="sec sec-navy">
+  <div class="etiqueta">Por qué elegirnos</div>
+  <h2>11 años. Una promesa.</h2>
+  <p>
+    No somos una agencia que vende tecnología sin entender el negocio. Llevamos más de una década resolviendo problemas reales con datos y sistemas. NymoFlow es la evolución natural de esa experiencia — al alcance de cualquier empresa que quiera crecer con inteligencia.
+  </p>
+
+  <div class="stats">
+    <div class="stat">
+      <div class="stat-num">11</div>
+      <div class="stat-txt">años de experiencia en software y datos</div>
+    </div>
+    <div class="stat">
+      <div class="stat-num">0</div>
+      <div class="stat-txt">jerga técnica en la conversación con el cliente</div>
+    </div>
+    <div class="stat">
+      <div class="stat-num">100%</div>
+      <div class="stat-txt">orientado a resultado medible y tiempo recuperado</div>
+    </div>
+  </div>
+</div>
+
+<!-- CTA -->
+<div class="cta">
+  <div>
+    <h3>Cada semana que esperas es una semana que ya no recuperas.</h3>
+    <p>El diagnóstico cuesta $400.000. Recuperar ese tiempo vale mucho más. Escríbenos hoy.</p>
+  </div>
+  <div class="cta-right">
+    <p>Escríbenos hoy</p>
+    <strong>NYMOFLOW</strong>
+    <p style="margin-top:6px; font-size:13px;">+57 318 471 5396</p>
+    <p style="font-size:13px;">nymo.admin@gmail.com</p>
+    <p style="margin-top:2px; font-size:11px; opacity:0.75;">Bogotá, Colombia</p>
+  </div>
+</div>
+
+<!-- FOOTER -->
+<div class="footer">
+  <p>© 2026 SystecNova S.A.S. — Todos los derechos reservados.</p>
+  <div class="footer-marca">SYSTEC<span>NOVA</span> FLOW</div>
+</div>
+
+</body>
+</html>
