@@ -4,6 +4,12 @@ Log de lo ejecutado siguiendo el plan técnico (`docs/07-plan-de-trabajo-tecnico
 Se actualiza en cada sesión para que la siguiente tenga contexto completo.
 El índice general del proyecto (visión, oferta, arquitectura completa) está en `README.md`.
 
+## Sincronización automática entre sesiones (2026-07-30)
+Con Daniel y Sergio trabajando cada uno desde su propia sesión de Claude Code sobre su propio clon del repo, se armó un flujo de sincronización de dos piezas:
+- **Hook `SessionStart`** (en `.claude/settings.local.json`, no se comparte por git — tiene una ruta absoluta por máquina): corre `git pull` automáticamente al abrir cada sesión. Configurado y validado en la máquina de Daniel; **pendiente que Sergio configure el suyo** apuntando a la ruta de su propio clon (se le puede armar con el skill `update-config`).
+- **Skill `sync-repo`** (en `.claude/skills/sync-repo/SKILL.md`, sí se comparte por git): guía el ciclo completo — traer cambios y resumir qué llegó, y al cerrar la sesión, commitear y pushear con un chequeo de seguridad obligatorio contra secretos antes de cada commit.
+- Se ajustó `.gitignore`: antes bloqueaba toda la carpeta `.claude/`, ahora solo bloquea `.claude/settings.local.json` — así los skills compartidos sí viajan en el repo, pero la configuración específica de cada máquina (que ya tuvo un secreto filtrado una vez) se queda local.
+
 ## Consolidación del repositorio (2026-07-30)
 Sergio trajo su propia carpeta de trabajo (`Flow/`) con documentación mucho más completa de lo que existía en este repo: visión y posicionamiento, oferta y monetización, cliente ideal, canales de contenido, roadmap de 90 días, y una versión de la arquitectura técnica (`06-arquitectura-tecnica.md`) más madura que nuestro `schema.sql` — llegó de forma independiente al mismo modelo de datos (tenants/entities/events + entity_relations + tenant_integrations con pgcrypto), pero con 3 mejoras reales que nosotros no teníamos: tabla `raw_ingestions` (capa Bronze, aterrizaje crudo de datos antes de normalizar), FK compuestas `(tenant_id, id)` que impiden que una relación cruce de un tenant a otro, y `tenant_users.is_admin` para el patrón "NymoFlow como tenant cero".
 
