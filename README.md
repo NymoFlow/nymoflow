@@ -64,6 +64,7 @@ Este README es el único índice de documentación estratégica — no hay otro 
 **Técnico** (interno, no usar este lenguaje frente al cliente — ver `docs/reglas-de-escritura.md`)
 - [docs/06-arquitectura-tecnica.md](./docs/06-arquitectura-tecnica.md) — la arquitectura completa: capas, modelo de datos, módulos, infraestructura, costos, instalación
 - [docs/07-plan-de-trabajo-tecnico.md](./docs/07-plan-de-trabajo-tecnico.md) — checklist de arranque para Daniel y Sergio
+- [docs/08-casos-de-uso.md](./docs/08-casos-de-uso.md) — librería de casos reales mapeados contra la arquitectura
 - [schema.sql](./schema.sql) — schema Postgres ejecutable, debe mantenerse igual a la sección 3 de `06-arquitectura-tecnica.md`
 - [BITACORA.md](./BITACORA.md) — log real de lo ejecutado en el servidor, sesión por sesión, con lo que sí quedó corriendo y lo que sigue pendiente
 
