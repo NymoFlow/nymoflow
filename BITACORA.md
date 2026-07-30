@@ -33,7 +33,7 @@ Sergio trajo su propia carpeta de trabajo (`Flow/`) con documentación mucho má
 
 ## Etapa 01 · Cuentas de servicio — parcial
 - **GitHub**: ✅ hecho (2026-07-30). Organización `NymoFlow` creada bajo la cuenta personal de Daniel (`DannyRojas18`) — se prefirió Organization sobre una cuenta compartida con contraseña única, porque permite que cada persona (Daniel, Sergio) tenga su propio login y ambos sean "Owner" sin depender de una sola contraseña. Repo privado creado: `github.com/NymoFlow/nymoflow`, primer commit subido (`README.md`, `schema.sql`, PDF del plan). `gh` CLI instalado localmente vía Homebrew y autenticado como `DannyRojas18`.
-  - Pendiente: Sergio crear su propia cuenta de GitHub e invitarlo como **Owner** de la organización `NymoFlow`
+  - ✅ Sergio ya tiene su cuenta de GitHub y fue invitado como **Owner** de la organización `NymoFlow` (2026-07-30)
   - `.gitignore` creado: excluye `.claude/`, `.env`, `.DS_Store` — importante, `.claude/settings.local.json` tenía el token admin de Vaultwarden en texto plano (quedó ahí por un comando `curl` autorizado en sesión), nunca se subió al repo
 - Anthropic Console, Meta/WhatsApp o Twilio: aún pendientes
 
@@ -51,7 +51,7 @@ Sergio trajo su propia carpeta de trabajo (`Flow/`) con documentación mucho má
 
 ### Pendientes de Etapa 02
 - [x] Confirmar que la llave privada quedó guardada — guardada en Vaultwarden (2026-07-29)
-- [ ] Rotar la contraseña root desde el panel de Contabo (quedó expuesta en el chat; ya no sirve para SSH pero sigue siendo válida para la consola VNC de emergencia)
+- [x] Rotar la contraseña root desde el panel de Contabo — rotada (2026-07-30), reemplaza la que quedó expuesta en el chat
 - [ ] Generar y agregar la llave pública de Sergio a `authorized_keys` cuando la tenga, para que tenga acceso SSH propio
 
 ## Etapa 03 · Dominio — ✅ COMPLETA (2026-07-29)
@@ -93,7 +93,7 @@ No es una etapa del plan original, pero se agregó como alternativa gratuita/sel
 - **Cuentas creadas y verificadas (2026-07-29)**: `daniel-rojas@outlook.com` y `sergio.cubillos@outlook.com`, confirmado vía `/admin/users`
 - **`SIGNUPS_ALLOWED` desactivado (2026-07-29)**: `docker-compose.yml` actualizado a `"false"`, contenedor recreado, verificado con `docker exec ... printenv SIGNUPS_ALLOWED` → `false`. Registro cerrado.
 - **✅ Credenciales respaldadas (2026-07-29)**: Organization creada, Sergio invitado, y los 4 ítems guardados: llave SSH privada, `.env` completo del servidor, ADMIN_TOKEN en texto plano, y el login root de Contabo. Verificado que README/schema.sql nunca tuvieron secretos en texto plano — nada que limpiar del repo.
-- **Pendiente**: rotar la contraseña root de Contabo desde su panel (quedó expuesta en el chat de esta sesión antes de guardarse en Vaultwarden) — una vez rotada, actualizar el ítem en Vaultwarden con la contraseña nueva.
+- **✅ Contraseña root de Contabo rotada (2026-07-30)** — reemplaza la que quedó expuesta en el chat de la sesión del 2026-07-29. Pendiente: confirmar que el ítem en Vaultwarden ya tiene la contraseña nueva.
 
 ## Etapa 05 · Base de datos (schema) — ✅ COMPLETA (2026-07-29)
 - Schema fuente versionado en `schema.sql` en la raíz del repo (copia del original del PDF + 1 tabla aditiva)
