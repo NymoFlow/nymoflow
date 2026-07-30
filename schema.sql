@@ -4,12 +4,11 @@
 -- módulos de capacidad); este archivo es la versión ejecutable.
 --
 -- Estado en la base real del servidor (`nymoflow`, ver BITACORA.md) al
--- 2026-07-30: todo lo de más abajo está aplicado, EXCEPTO lo marcado
--- explícitamente como "pendiente de migrar" — agregado por Sergio después
--- del primer despliegue, no se ha vuelto a tocar la base en vivo todavía.
+-- 2026-07-30: todo lo de más abajo está aplicado, incluidas las 4 mejoras
+-- de Sergio (migradas el 2026-07-30, ver BITACORA.md Etapa 05).
 
 -- ============================================================
--- Bronze — aterrizaje crudo (pendiente de migrar a la base real)
+-- Bronze — aterrizaje crudo
 -- ============================================================
 -- Todo lo que entra (documento, fila de Excel, respuesta de una API) se
 -- guarda aquí primero, sin transformar. Si cambia la lógica de extracción
@@ -44,7 +43,7 @@ CREATE TABLE entities (
   name TEXT NOT NULL,
   attributes JSONB,
   created_at TIMESTAMPTZ DEFAULT now(),
-  UNIQUE (tenant_id, id)          -- pendiente de migrar: habilita la FK compuesta de entity_relations
+  UNIQUE (tenant_id, id)          -- habilita la FK compuesta de entity_relations
 );
 
 CREATE TABLE events (
@@ -81,7 +80,7 @@ CREATE TABLE tenant_users (
   phone TEXT UNIQUE NOT NULL,
   name TEXT,
   role TEXT,                     -- 'dueño', 'empleado'
-  is_admin BOOLEAN DEFAULT false -- pendiente de migrar: NymoFlow como tenant cero, ver sección 11 de la arquitectura
+  is_admin BOOLEAN DEFAULT false -- NymoFlow como tenant cero, ver sección 11 de la arquitectura
 );
 
 CREATE TABLE source_mappings (
@@ -97,8 +96,7 @@ CREATE TABLE source_mappings (
 -- (ej. una cuenta contable que es "cuenta_de" un cliente Y "categoria_de"
 -- un tipo de gasto a la vez).
 -- La FK es compuesta (tenant_id, id) contra entities para que Postgres
--- rechace de raíz cualquier relación que cruce de un tenant a otro —
--- pendiente de migrar, la base real hoy usa FK simple contra entities(id).
+-- rechace de raíz cualquier relación que cruce de un tenant a otro.
 CREATE TABLE entity_relations (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   tenant_id UUID REFERENCES tenants(id),

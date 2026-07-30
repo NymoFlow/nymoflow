@@ -25,7 +25,7 @@ Sergio trajo su propia carpeta de trabajo (`Flow/`) con documentación mucho má
 
 **Correcciones de contenido para que todo hable de la misma realidad**: `docs/06-arquitectura-tecnica.md` y `docs/07-plan-de-trabajo-tecnico.md` todavía decían `app.nymoflow.co` y una sola base `flow` compartida con n8n — se actualizaron a `app.nymoflow.com` y la separación real `flow`/`nymoflow` que ya está desplegada. El checklist de `07-plan-de-trabajo-tecnico.md` se sincronizó con el estado real (lo que está hecho, marcado; lo que falta, marcado).
 
-**Decisión tomada sobre las 3 mejoras del schema de Sergio**: se actualizaron `schema.sql` y la documentación para reflejarlas como el diseño objetivo, pero **no se tocó la base de datos real del servidor todavía** — decisión explícita del usuario, para no aplicar una migración de FKs/constraints sin revisarla con cuidado en una sesión aparte. Pendiente: migrar `nymoflow` en el servidor para agregar `raw_ingestions`, el `UNIQUE(tenant_id, id)` en `entities`, las FK compuestas en `entity_relations`, y `tenant_users.is_admin`.
+**Decisión tomada sobre las 3 mejoras del schema de Sergio**: se actualizaron `schema.sql` y la documentación para reflejarlas como el diseño objetivo, y **se migró la base real del servidor el 2026-07-30** (ver sección de Etapa 05 más abajo) — se esperó a una sesión aparte para revisarlo con cuidado, como estaba planeado.
 
 ## Etapa 00 · Cuenta madre — documentada, no verificada
 - Gmail del proyecto: `nymo.admin@gmail.com` (según el PDF, ya creada)
@@ -116,6 +116,17 @@ Se generó un artifact con el diagrama ER completo (ver enlace en el chat de esa
 3. **Tokens OAuth en texto plano** → corregido: se habilitó la extensión `pgcrypto` en la base `nymoflow`, y `tenant_integrations.access_token`/`refresh_token` pasaron de `TEXT` a `BYTEA` cifrados con `pgp_sym_encrypt`. Llave nueva `TENANT_INTEGRATIONS_ENC_KEY` generada con `openssl rand -hex 32`, guardada en `/opt/flow/.env` (nunca en la base de datos). Roundtrip de cifrado/descifrado probado y verificado.
 4. **Separación `nymoflow`/`flow`** → ya estaba resuelto desde que se creó la base (ver arriba), era solo una nota informativa.
 - `schema.sql` actualizado para reflejar las 3 correcciones — sigue siendo la fuente de verdad completa del schema.
+
+### Migración de las 3 mejoras de Sergio en la base real (2026-07-30)
+Aplicadas en `nymoflow` (servidor), en una sola transacción, verificado antes que las 5 tablas de negocio estuvieran vacías (0 filas) — no había datos reales que pudieran violar las constraints nuevas:
+- `CREATE TABLE raw_ingestions` (capa Bronze)
+- `ALTER TABLE entities ADD CONSTRAINT entities_tenant_id_id_key UNIQUE (tenant_id, id)`
+- `entity_relations`: se reemplazaron las FK simples (`parent_entity_id`/`child_entity_id` → `entities(id)`) por FK compuestas contra `entities(tenant_id, id)` — ahora Postgres rechaza de raíz cualquier relación que cruce de un tenant a otro
+- `ALTER TABLE tenant_users ADD COLUMN is_admin BOOLEAN DEFAULT false`
+- Backup del schema (`pg_dump --schema-only`) tomado antes de migrar, guardado en `/opt/flow/backups/` en el servidor
+- `schema.sql` actualizado: ya no queda ninguna nota de "pendiente de migrar", la base real y el archivo versionado coinciden
+- **Nota suelta encontrada, no corregida todavía**: `entity_relations.parent_entity_id` y `child_entity_id` son `NOT NULL` en `schema.sql` pero están como nullable en la base real — no formaba parte de los 4 cambios documentados como pendientes, así que no se tocó en esta migración. Queda para revisar en otra sesión.
+
 ## Etapa 06 · WhatsApp — no iniciada
 ## Etapa 07 · Credenciales en n8n — no iniciada
 ## Etapa 08 · Primer flujo (piloto) — no iniciada
