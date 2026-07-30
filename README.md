@@ -7,8 +7,11 @@ Se actualiza en cada sesión para que la siguiente tenga contexto completo.
 - Gmail del proyecto: `nymo.admin@gmail.com` (según el PDF, ya creada)
 - Pendiente confirmar en sesión: 2FA activo y contraseña guardada en Bitwarden compartido
 
-## Etapa 01 · Cuentas de servicio — pendiente
-- GitHub, Anthropic Console, Meta/WhatsApp o Twilio: aún no verificadas en sesión
+## Etapa 01 · Cuentas de servicio — parcial
+- **GitHub**: ✅ hecho (2026-07-30). Organización `NymoFlow` creada bajo la cuenta personal de Daniel (`DannyRojas18`) — se prefirió Organization sobre una cuenta compartida con contraseña única, porque permite que cada persona (Daniel, Sergio) tenga su propio login y ambos sean "Owner" sin depender de una sola contraseña. Repo privado creado: `github.com/NymoFlow/nymoflow`, primer commit subido (`README.md`, `schema.sql`, PDF del plan). `gh` CLI instalado localmente vía Homebrew y autenticado como `DannyRojas18`.
+  - Pendiente: Sergio crear su propia cuenta de GitHub e invitarlo como **Owner** de la organización `NymoFlow`
+  - `.gitignore` creado: excluye `.claude/`, `.env`, `.DS_Store` — importante, `.claude/settings.local.json` tenía el token admin de Vaultwarden en texto plano (quedó ahí por un comando `curl` autorizado en sesión), nunca se subió al repo
+- Anthropic Console, Meta/WhatsApp o Twilio: aún pendientes
 
 ## Etapa 02 · Servidor — ✅ COMPLETA (2026-07-29)
 - Proveedor: **Contabo**
