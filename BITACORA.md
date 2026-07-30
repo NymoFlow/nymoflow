@@ -125,7 +125,7 @@ Aplicadas en `nymoflow` (servidor), en una sola transacción, verificado antes q
 - `ALTER TABLE tenant_users ADD COLUMN is_admin BOOLEAN DEFAULT false`
 - Backup del schema (`pg_dump --schema-only`) tomado antes de migrar, guardado en `/opt/flow/backups/` en el servidor
 - `schema.sql` actualizado: ya no queda ninguna nota de "pendiente de migrar", la base real y el archivo versionado coinciden
-- **Nota suelta encontrada, no corregida todavía**: `entity_relations.parent_entity_id` y `child_entity_id` son `NOT NULL` en `schema.sql` pero están como nullable en la base real — no formaba parte de los 4 cambios documentados como pendientes, así que no se tocó en esta migración. Queda para revisar en otra sesión.
+- **Nota suelta encontrada y corregida el mismo día (2026-07-30)**: `entity_relations.parent_entity_id` y `child_entity_id` eran nullable en la base real pero `NOT NULL` en `schema.sql`. Se aplicó `ALTER COLUMN ... SET NOT NULL` en ambas (tabla seguía vacía, sin riesgo) — la base real y `schema.sql` ahora coinciden exactamente.
 
 ## Etapa 06 · WhatsApp — no iniciada
 ## Etapa 07 · Credenciales en n8n — no iniciada
