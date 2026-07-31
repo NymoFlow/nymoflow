@@ -44,14 +44,13 @@ Seguir `06-arquitectura-tecnica.md` sección 8 (ya actualizada con el dominio y 
 
 Esquema ejecutado — ver `06-arquitectura-tecnica.md` sección 3 y `../schema.sql`.
 
-- [ ] Bronze: `raw_ingestions` — **diseñado, no aplicado todavía a la base real** (agregado por Sergio después del primer despliegue; pendiente de migración)
-- [x] Silver: `tenants`, `entities`, `events`, `entity_relations`, `tenant_users`, `source_mappings`, `tenant_integrations` — aplicado en una base **separada `nymoflow`** (no en `flow`, que quedó exclusiva para n8n). `pgcrypto` habilitado, `TENANT_INTEGRATIONS_ENC_KEY` en el `.env` del servidor.
-  - **Pendiente de migrar a la base real**: las FK compuestas `(tenant_id, id)` de `entity_relations` (aislamiento de tenant a nivel de constraint) y `tenant_users.is_admin` — están en el schema documentado pero no aplicadas todavía. Ver nota en `../BITACORA.md`.
+- [x] Bronze: `raw_ingestions` — migrado a la base real el 2026-07-30
+- [x] Silver: `tenants`, `entities`, `events`, `entity_relations`, `tenant_users`, `source_mappings`, `tenant_integrations` — aplicado en una base **separada `nymoflow`** (no en `flow`, que quedó exclusiva para n8n). `pgcrypto` habilitado, `TENANT_INTEGRATIONS_ENC_KEY` en el `.env` del servidor. FK compuestas `(tenant_id, id)` en `entity_relations` y `tenant_users.is_admin` migradas el 2026-07-30 — schema real y `schema.sql` coinciden exactamente.
 - [x] `conversations` (log de auditoría y costo)
 
 ## Paso 6 — WhatsApp
 
-- [ ] Configurar el webhook apuntando a `https://app.nymoflow.com/webhook/whatsapp-in` — **bloqueado por el Paso 1** (falta cuenta Meta/Twilio)
+- [ ] Configurar el webhook apuntando a `https://app.nymoflow.com/webhook/whatsapp-in`, usando el número del Sandbox de Twilio (`+14155238886`) para el piloto — **ya no bloqueado**, Twilio está listo
 
 ## Paso 7 — Credenciales dentro de n8n
 
@@ -70,6 +69,29 @@ Ver `06-arquitectura-tecnica.md` sección 9 (flujo de 11 nodos, módulo Asesor r
 - [ ] Elegir un caso propio o de un contacto cercano y correr el flujo completo de punta a punta, antes de ofrecerlo a un cliente pago
 
 ---
+
+## Cronograma objetivo — lo que falta, con fechas (propuesto 2026-07-30)
+
+Lo que ya está listo (servidor, dominio, stack, base de datos completa, Twilio Sandbox) cubre casi toda la parte pesada. Lo que queda es rápido si no hay más bloqueos de pago.
+
+**Jue 30 – vie 31 jul — destrabar cuentas**
+- [ ] Resolver el pago de Anthropic (Daniel prueba con su tarjeta, o Sergio resuelve compras internacionales con su banco)
+- [ ] Daniel guarda Account SID/Auth Token de Twilio en Vaultwarden
+- [ ] Confirmar 2FA activo en el Gmail del proyecto
+- [ ] Paso 7: credencial de Postgres en n8n (ya se puede hacer, no depende de Anthropic)
+
+**Sáb 1 – dom 2 ago — conectar todo**
+- [ ] Paso 6: webhook de WhatsApp (Sandbox de Twilio → n8n)
+- [ ] Paso 7: credencial de Anthropic en n8n (en cuanto haya API key)
+- [ ] Empezar a armar el flujo de 11 nodos en n8n (Paso 8)
+
+**Sem. 3–9 ago — terminar el flujo**
+- [ ] Paso 8 completo: flujo funcionando con datos de prueba (ejemplo "artículo A")
+
+**Sem. 10–16 ago — piloto real**
+- [ ] Paso 9: validar de punta a punta con un caso propio o de un contacto cercano
+
+**Meta: piloto validado para el 16 de agosto de 2026** — ajustable según cuánto tiempo real le dediquen cada semana; esto es una propuesta de ritmo, no una fecha fija.
 
 ## Nota — cómo trabajar juntos con Claude
 
