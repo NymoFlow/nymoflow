@@ -19,8 +19,9 @@ Cuenta del proyecto: `nymo.admin@gmail.com`
 ## Paso 1 — Cuentas de servicio (con la cuenta de Gmail nueva)
 
 - [x] GitHub — Organización `NymoFlow` creada (mejor que cuenta compartida: cada uno con su propio login, ambos Owner), repo privado `github.com/NymoFlow/nymoflow`. **Pendiente**: Sergio crear su cuenta e invitarlo como Owner.
-- [ ] Anthropic Console (`platform.claude.com`) — API key de Claude
-- [ ] Meta for Developers — WhatsApp Business API (o cuenta de Twilio para el sandbox) — **bloquea el Paso 6**
+- [ ] Anthropic Console (`platform.claude.com`) — API key de Claude. **Bloqueado**: el pago con tarjeta no pasa la autenticación — probablemente compras internacionales desactivadas en el banco, Sergio está resolviendo eso.
+- [x] Twilio — cuenta creada (org `NymoFlow`), WhatsApp Sandbox activado y probado con mensaje de prueba. **Pendiente: Daniel guarda el Account SID y el Auth Token en Vaultwarden** (Sergio los generó, Daniel los guarda).
+- [ ] Meta for Developers — WhatsApp Business API de producción, para cuando el piloto con Twilio esté validado — **bloquea el Paso 6** en su forma final, pero el Sandbox de Twilio ya destrabó el piloto
 
 ## Paso 2 — Servidor (Daniel)
 
