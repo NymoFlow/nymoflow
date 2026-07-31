@@ -60,11 +60,20 @@ Sergio trajo su propia carpeta de trabajo (`Flow/`) con documentación mucho má
 - Estructura: subdominio `app.nymoflow.com` para n8n (siguiendo el patrón del plan original), dejando la raíz `nymoflow.com` libre para una futura landing page
 - Registro DNS creado: `A app.nymoflow.com → 161.97.123.182`, TTL 14400
 - Propagación verificada (resuelve correcto en DNS local, Google DNS 8.8.8.8, Cloudflare 1.1.1.1)
-- Nota: el registro `A @ → 2.57.91.91` (raíz) es la página de parking por defecto de Hostinger — confirmado, `nymoflow.com` la muestra tal cual. No se toca por ahora.
+- Nota: el registro `A @ → 2.57.91.91` (raíz) era la página de parking por defecto de Hostinger — **reemplazado, ver incidente de seguridad abajo**.
+
+### Incidente: `nymoflow.com` marcado como phishing por Google Safe Browsing (2026-07-31)
+Chrome mostró "Sitio peligroso" al entrar a `vault.nymoflow.com`. Se investigó con el [Estado del sitio de Navegación segura de Google](https://transparencyreport.google.com/safe-browsing/search): `vault.nymoflow.com` en sí no tenía nada reportado, pero la raíz `nymoflow.com` sí estaba marcada por contenido engañoso. Causa: la IP `2.57.91.91` es la del servicio de parking compartido de Hostinger — reputación contaminada por otros dominios parqueados ahí, no por contenido propio (se verificó el HTML servido, era la plantilla estándar de "Parked Domain" de Hostinger, nada inyectado). Al estar todo bajo el mismo dominio registrable, Chrome extendió la advertencia a los subdominios.
+
+**Corregido**:
+- Página propia "Estamos construyendo" (`/opt/flow/landing/index.html`) servida por Caddy en el mismo servidor — saca la raíz de la infraestructura compartida de Hostinger
+- `Caddyfile` con bloque nuevo para `nymoflow.com, www.nymoflow.com` (`root * /srv/landing`, `file_server`); `docker-compose.yml` con volumen `./landing:/srv/landing` agregado al servicio `caddy`
+- Registro `A @ nymoflow.com` cambiado de `2.57.91.91` → `161.97.123.182`, TTL bajado a 300 (propagación rápida por la urgencia; subir de nuevo a algo como 14400 una vez estable). `www.nymoflow.com` es CNAME a la raíz, no requirió cambio propio.
+- Verificado: DNS propagado, certificado Let's Encrypt emitido para ambos, `https://nymoflow.com` responde `200` con la página propia
+- **Pendiente**: pedir revisión manual a Google vía Search Console (verificar el dominio ahí) para acelerar que le quiten la marca de phishing — el rastreo automático de Google puede tardar más
 
 ### Pendientes futuros (no bloquean el arranque técnico)
-- [ ] Diseñar página de "construyendo / próximamente" para `nymoflow.com` mientras no hay landing definitiva
-- [ ] Diseñar la página principal de NymoFlow (marketing/landing)
+- [ ] Diseñar la página principal de NymoFlow (marketing/landing) — hoy solo hay un placeholder de "construyendo"
 
 ## Etapa 04 · Instalar el stack (Docker + n8n + Postgres + Caddy) — ✅ COMPLETA (2026-07-29)
 - Docker instalado en el servidor vía script oficial (`get.docker.com`)
