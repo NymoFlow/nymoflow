@@ -75,23 +75,26 @@ Ver `06-arquitectura-tecnica.md` sección 9 (flujo de 11 nodos, módulo Asesor r
 Lo que ya está listo (servidor, dominio, stack, base de datos completa, Twilio Sandbox) cubre casi toda la parte pesada. Lo que queda es rápido si no hay más bloqueos de pago.
 
 **Jue 30 – vie 31 jul — destrabar cuentas**
-- [ ] Resolver el pago de Anthropic (Daniel prueba con su tarjeta, o Sergio resuelve compras internacionales con su banco)
-- [ ] Daniel guarda Account SID/Auth Token de Twilio en Vaultwarden
-- [ ] Confirmar 2FA activo en el Gmail del proyecto
-- [ ] Paso 7: credencial de Postgres en n8n (ya se puede hacer, no depende de Anthropic)
+- [ ] Resolver el pago de Anthropic — **Sergio** (resolver compras internacionales con su banco; si no destraba antes del sábado, **Daniel** prueba con su propia tarjeta como plan B)
+- [ ] Guardar Account SID/Auth Token de Twilio en Vaultwarden — **Daniel**
+- [ ] Confirmar 2FA activo en el Gmail del proyecto — **Daniel** (tiene la cuenta madre a mano)
+- [ ] Paso 7: credencial de Postgres en n8n — **Daniel** (ya se puede hacer, no depende de Anthropic)
+- [ ] Generar llave pública SSH propia — **Sergio** genera, **Daniel** la agrega a `authorized_keys` del servidor
 
 **Sáb 1 – dom 2 ago — conectar todo**
-- [ ] Paso 6: webhook de WhatsApp (Sandbox de Twilio → n8n)
-- [ ] Paso 7: credencial de Anthropic en n8n (en cuanto haya API key)
-- [ ] Empezar a armar el flujo de 11 nodos en n8n (Paso 8)
+- [ ] Paso 6: webhook de WhatsApp (Sandbox de Twilio → n8n) — **Daniel**
+- [ ] Paso 7: credencial de Anthropic en n8n — **Daniel** (en cuanto Sergio tenga la API key)
+- [ ] Armar nodos 1-3 y 10-11 del flujo (webhook, extracción del payload, envío de respuesta a WhatsApp, guardado en `conversations`) — **Daniel**
+- [ ] Armar nodos 4-9 del flujo (clasificación de intención, queries a Silver, cálculo de métricas en Gold, prompt final a Claude) — **Sergio** (diseñó el modelo de datos, conoce mejor las fórmulas por vertical)
 
 **Sem. 3–9 ago — terminar el flujo**
-- [ ] Paso 8 completo: flujo funcionando con datos de prueba (ejemplo "artículo A")
+- [ ] Unir ambos bloques de nodos y probar de punta a punta con datos de prueba (ejemplo "artículo A") — **Daniel + Sergio**, sesión conjunta
 
 **Sem. 10–16 ago — piloto real**
-- [ ] Paso 9: validar de punta a punta con un caso propio o de un contacto cercano
+- [ ] Elegir el caso real (propio o contacto cercano) — **Sergio** propone el caso, **Daniel** confirma viabilidad técnica (fuente de datos, conector necesario)
+- [ ] Validar de punta a punta con datos reales — **Daniel + Sergio**
 
-**Meta: piloto validado para el 16 de agosto de 2026** — ajustable según cuánto tiempo real le dediquen cada semana; esto es una propuesta de ritmo, no una fecha fija.
+**Meta: piloto validado para el 16 de agosto de 2026** — ajustable según cuánto tiempo real le dediquen cada semana; esto es una propuesta de ritmo, no una fecha fija. La asignación por persona es una propuesta basada en quién ha llevado cada frente hasta ahora (Daniel = infraestructura/servidor, Sergio = modelo de datos/arquitectura) — ajustable si prefieren repartirlo distinto.
 
 ## Nota — cómo trabajar juntos con Claude
 
