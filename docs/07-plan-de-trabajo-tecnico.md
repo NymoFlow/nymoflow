@@ -76,7 +76,7 @@ Lo que ya está listo (servidor, dominio, stack, base de datos completa, Twilio 
 
 **Jue 30 – vie 31 jul — destrabar cuentas**
 - [ ] Resolver el pago de Anthropic — **Sergio** (resolver compras internacionales con su banco; si no destraba antes del sábado, **Daniel** prueba con su propia tarjeta como plan B)
-- [ ] Guardar Account SID/Auth Token de Twilio en Vaultwarden — **Daniel**
+- [x] Guardar Account SID/Auth Token de Twilio en Vaultwarden — **Daniel** (2026-07-31)
 - [ ] Confirmar 2FA activo en el Gmail del proyecto — **Daniel** (tiene la cuenta madre a mano)
 - [ ] Paso 7: credencial de Postgres en n8n — **Daniel** (ya se puede hacer, no depende de Anthropic)
 - [ ] Generar llave pública SSH propia — **Sergio** genera, **Daniel** la agrega a `authorized_keys` del servidor
