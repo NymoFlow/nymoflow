@@ -148,7 +148,25 @@ Aplicadas en `nymoflow` (servidor), en una sola transacción, verificado antes q
 - **Postgres - nymoflow (negocio)**: host `postgres`, base `nymoflow`, usuario `n8n_flow` — conexión probada exitosamente
 - **Anthropic API Key**: tipo HTTP Header Auth, header `x-api-key` con la API key de Anthropic. Nota para cuando se arme el nodo HTTP Request que llama a Claude: faltan agregar ahí (no en la credencial) los headers `anthropic-version: 2023-06-01` y `content-type: application/json`
 
-## Etapa 08 · Primer flujo (piloto) — no iniciada
+## Etapa 08 · Primer flujo (piloto) — en progreso (2026-08-03)
+Armando el workflow `Piloto - Asesor WhatsApp` en n8n, nodo por nodo (ver los 11 nodos del diseño en `06-arquitectura-tecnica.md` sección 9):
+- **Nodo 1 (Webhook)**: ver Etapa 06 — ya conectado y publicado
+- **Nodo 2 (Code, "Extraer mensaje")**: extrae `from`/`text` del payload de Twilio. Probado con mensaje real: `{ from: "573208405708", text: "Hola, esto es segunda prueba de conexion con n8n" }`. Código:
+  ```javascript
+  const body = $input.first().json.body;
+
+  return [
+    {
+      json: {
+        from: body.WaId,
+        text: (body.Body || '').trim(),
+      }
+    }
+  ];
+  ```
+  Usa `WaId` (no `From`) porque Twilio ya lo manda sin el prefijo `whatsapp:+` — coincide con el formato en que se va a guardar `tenant_users.phone`.
+- **Pendiente**: nodo 3 (Postgres SELECT — buscar tenant por `from` contra `tenant_users`) y nodos 4-11 del resto del flujo
+
 ## Etapa 09 · Validación real — no iniciada
 
 ---
