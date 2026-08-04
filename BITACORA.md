@@ -138,7 +138,12 @@ Aplicadas en `nymoflow` (servidor), en una sola transacción, verificado antes q
 - `schema.sql` actualizado: ya no queda ninguna nota de "pendiente de migrar", la base real y el archivo versionado coinciden
 - **Nota suelta encontrada y corregida el mismo día (2026-07-30)**: `entity_relations.parent_entity_id` y `child_entity_id` eran nullable en la base real pero `NOT NULL` en `schema.sql`. Se aplicó `ALTER COLUMN ... SET NOT NULL` en ambas (tabla seguía vacía, sin riesgo) — la base real y `schema.sql` ahora coinciden exactamente.
 
-## Etapa 06 · WhatsApp — no iniciada
+## Etapa 06 · WhatsApp — en progreso (webhook conectado, 2026-08-03)
+- Workflow `Piloto - Asesor WhatsApp` creado en n8n con un nodo **Webhook** (POST, path `whatsapp-in`), publicado (Active)
+- Sandbox de Twilio configurado: campo "WHEN A MESSAGE COMES IN" apunta a `https://app.nymoflow.com/webhook/whatsapp-in`
+- Probado end-to-end: mensaje real enviado por WhatsApp al número del Sandbox (`+14155238886`) llegó correctamente a la ejecución de n8n
+- **Nota para el nodo 2 del flujo (Code, extracción de `{from, text}`)**: el payload de Twilio es distinto al de la Graph API de Meta que asume el diseño original en `06-arquitectura-tecnica.md`. Twilio manda form-urlencoded (no JSON anidado), con los campos relevantes en la raíz: `From` (`whatsapp:+573208405708`), `Body` (el texto del mensaje), `WaId` (el número sin el prefijo `whatsapp:`). El nodo Code de extracción hay que armarlo contra este formato, no contra el de Meta — ajustar cuando se llegue a esa parte del flujo.
+
 ## Etapa 07 · Credenciales en n8n — no iniciada
 ## Etapa 08 · Primer flujo (piloto) — no iniciada
 ## Etapa 09 · Validación real — no iniciada

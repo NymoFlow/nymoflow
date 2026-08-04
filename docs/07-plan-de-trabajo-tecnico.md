@@ -50,7 +50,7 @@ Esquema ejecutado — ver `06-arquitectura-tecnica.md` sección 3 y `../schema.s
 
 ## Paso 6 — WhatsApp
 
-- [ ] Configurar el webhook apuntando a `https://app.nymoflow.com/webhook/whatsapp-in`, usando el número del Sandbox de Twilio (`+14155238886`) para el piloto — **ya no bloqueado**, Twilio está listo
+- [x] Configurar el webhook apuntando a `https://app.nymoflow.com/webhook/whatsapp-in`, usando el número del Sandbox de Twilio (`+14155238886`) para el piloto — **2026-08-03**: workflow "Piloto - Asesor WhatsApp" creado en n8n con nodo Webhook (POST, path `whatsapp-in`), publicado, y campo "WHEN A MESSAGE COMES IN" del Sandbox de Twilio apuntando a esa URL. Probado end-to-end: mensaje real por WhatsApp llegó a la ejecución de n8n con el payload completo de Twilio (`From`, `Body`, `WaId`, etc.).
 
 ## Paso 7 — Credenciales dentro de n8n
 
@@ -82,7 +82,7 @@ Lo que ya está listo (servidor, dominio, stack, base de datos completa, Twilio 
 - [ ] Generar llave pública SSH propia — **Sergio** genera, **Daniel** la agrega a `authorized_keys` del servidor
 
 **Sáb 1 – dom 2 ago — conectar todo**
-- [ ] Paso 6: webhook de WhatsApp (Sandbox de Twilio → n8n) — **Daniel**
+- [x] Paso 6: webhook de WhatsApp (Sandbox de Twilio → n8n) — **Daniel** (2026-08-03)
 - [ ] Paso 7: credencial de Anthropic en n8n — **Daniel** (API key ya disponible, falta cargarla como credencial en n8n)
 - [ ] Armar nodos 1-3 y 10-11 del flujo (webhook, extracción del payload, envío de respuesta a WhatsApp, guardado en `conversations`) — **Daniel**
 - [ ] Armar nodos 4-9 del flujo (clasificación de intención, queries a Silver, cálculo de métricas en Gold, prompt final a Claude) — **Sergio** (diseñó el modelo de datos, conoce mejor las fórmulas por vertical)
