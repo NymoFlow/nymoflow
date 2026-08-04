@@ -165,7 +165,17 @@ Armando el workflow `Piloto - Asesor WhatsApp` en n8n, nodo por nodo (ver los 11
   ];
   ```
   Usa `WaId` (no `From`) porque Twilio ya lo manda sin el prefijo `whatsapp:+` — coincide con el formato en que se va a guardar `tenant_users.phone`.
-- **Pendiente**: nodo 3 (Postgres SELECT — buscar tenant por `from` contra `tenant_users`) y nodos 4-11 del resto del flujo
+- **Nodo 3 (Postgres, "Buscar tenant")**: operation `Execute Query`, credencial `Postgres - nymoflow (negocio)`. Trae tenant + reglas de negocio en una sola query, con JOIN a `tenants`, usando `$1` parametrizado (`{{ $json.from }}`) contra SQL injection:
+  ```sql
+  SELECT tu.id AS user_id, tu.tenant_id, tu.name AS user_name, tu.role, tu.is_admin,
+         t.name AS tenant_name, t.vertical, t.business_rules
+  FROM tenant_users tu
+  JOIN tenants t ON t.id = tu.tenant_id
+  WHERE tu.phone = $1
+  ```
+  Probado con datos reales: devuelve `tenant_name: "Tienda de Prueba"`, `vertical: "retail"`, `business_rules: {"tono": "cercano y directo"}`.
+- **Dato de prueba sembrado en la base real (2026-08-03)** para poder probar el flujo de punta a punta — `tenant_users` estaba vacía hasta ahora: tenant **"Tienda de Prueba"** (`vertical: retail`, `whatsapp_phone_id: sandbox-twilio-piloto`), con Daniel (`573208405708`) y Sergio (`573108033416`) como `tenant_users`, rol `dueño`. Es dato de prueba, se puede borrar cuando termine el piloto.
+- **Pendiente**: nodos 4-11 del resto del flujo
 
 ## Etapa 09 · Validación real — no iniciada
 
