@@ -84,8 +84,10 @@ Lo que ya está listo (servidor, dominio, stack, base de datos completa, Twilio 
 **Sáb 1 – dom 2 ago — conectar todo**
 - [x] Paso 6: webhook de WhatsApp (Sandbox de Twilio → n8n) — **Daniel** (2026-08-03)
 - [x] Paso 7: credencial de Anthropic en n8n — **Daniel** (2026-08-03)
-- [ ] Armar nodos 1-3 y 10-11 del flujo (webhook, extracción del payload, envío de respuesta a WhatsApp, guardado en `conversations`) — **Daniel**
-- [ ] Armar nodos 4-9 del flujo (clasificación de intención, queries a Silver, cálculo de métricas en Gold, prompt final a Claude) — **Sergio** (diseñó el modelo de datos, conoce mejor las fórmulas por vertical)
+- [x] Nodos 1-3 del flujo (webhook, extracción del payload, búsqueda de tenant) — **Daniel** (2026-08-03)
+- [ ] Nodos 10-11 del flujo (envío de respuesta a WhatsApp, guardado en `conversations`) — **Daniel**
+- [x] Nodo 4 (clasificación de intención con Claude) — **Daniel** (2026-08-03), adelantado fuera de la asignación original
+- [ ] Nodos 5-9 del flujo (Switch de intención, queries a Silver, cálculo de métricas en Gold, prompt final a Claude) — **Sergio** (diseñó el modelo de datos, conoce mejor las fórmulas por vertical). **Punto abierto para resolver al armar el nodo 5**: las 3 categorías de intent (`recomendacion_compra`, `estado`, `otro`) no cubren bien preguntas de tipo "reporte/resumen" (ej. "¿cómo estuvieron las ventas del mes?") — decidir si se agrega una categoría nueva (ej. `reporte_periodo`) o si por ahora cae en `otro` con una respuesta genérica, hasta tener evidencia real de cuánto lo piden los clientes.
 
 **Sem. 3–9 ago — terminar el flujo**
 - [ ] Unir ambos bloques de nodos y probar de punta a punta con datos de prueba (ejemplo "artículo A") — **Daniel + Sergio**, sesión conjunta
