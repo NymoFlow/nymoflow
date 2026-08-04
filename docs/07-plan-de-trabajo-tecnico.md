@@ -54,7 +54,7 @@ Esquema ejecutado — ver `06-arquitectura-tecnica.md` sección 3 y `../schema.s
 
 ## Paso 7 — Credenciales dentro de n8n
 
-- [ ] Credencial de Postgres (host `postgres`, base `nymoflow` para las queries de negocio)
+- [x] Credencial de Postgres (host `postgres`, base `nymoflow` para las queries de negocio) — 2026-08-03
 - [ ] Credencial con la API key de Anthropic
 
 ## Paso 8 — Primer flujo (piloto)
@@ -78,7 +78,7 @@ Lo que ya está listo (servidor, dominio, stack, base de datos completa, Twilio 
 - [x] Resolver el pago de Anthropic — **Daniel** resolvió con su propia tarjeta (2026-07-31), API key guardada en Vaultwarden y tope mensual configurado
 - [x] Guardar Account SID/Auth Token de Twilio en Vaultwarden — **Daniel** (2026-07-31)
 - [ ] Confirmar 2FA activo en el Gmail del proyecto — **Daniel** (tiene la cuenta madre a mano)
-- [ ] Paso 7: credencial de Postgres en n8n — **Daniel** (ya se puede hacer, no depende de Anthropic)
+- [x] Paso 7: credencial de Postgres en n8n — **Daniel** (2026-08-03), nombrada "Postgres - nymoflow (negocio)" para no confundirla con la base `flow` de n8n, conexión probada exitosamente
 - [ ] Generar llave pública SSH propia — **Sergio** genera, **Daniel** la agrega a `authorized_keys` del servidor
 
 **Sáb 1 – dom 2 ago — conectar todo**
