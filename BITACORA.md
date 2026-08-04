@@ -175,7 +175,8 @@ Armando el workflow `Piloto - Asesor WhatsApp` en n8n, nodo por nodo (ver los 11
   ```
   Probado con datos reales: devuelve `tenant_name: "Tienda de Prueba"`, `vertical: "retail"`, `business_rules: {"tono": "cercano y directo"}`.
 - **Dato de prueba sembrado en la base real (2026-08-03)** para poder probar el flujo de punta a punta — `tenant_users` estaba vacía hasta ahora: tenant **"Tienda de Prueba"** (`vertical: retail`, `whatsapp_phone_id: sandbox-twilio-piloto`), con Daniel (`573208405708`) y Sergio (`573108033416`) como `tenant_users`, rol `dueño`. Es dato de prueba, se puede borrar cuando termine el piloto.
-- **Pendiente**: nodos 4-11 del resto del flujo
+- **Nodo 4 (HTTP Request, "Clasificar intención")**: llama a `POST https://api.anthropic.com/v1/messages` con la credencial `Anthropic API Key` (Header Auth) + header manual `anthropic-version: 2023-06-01`. Modelo `claude-sonnet-5` — decisión deliberada, no el default de Opus, porque toda la sección de costos de `06-arquitectura-tecnica.md` está calculada con precios de Sonnet ($3/$15 por millón). El `system` prompt clasifica el mensaje en `recomendacion_compra | estado | otro` y extrae `entity_name` si el mensaje menciona una entidad, pidiendo respuesta solo JSON. El texto del usuario se referencia desde el nodo 2 con `{{ $('Extraer mensaje').item.json.text }}` (ya que en la cadena `$json` en este punto apunta a la salida del nodo 3). Probado con datos reales: `{"intent": "estado", "entity_name": null}`, 326 tokens de entrada + 19 de salida.
+- **Pendiente**: un paso de parseo (Code) que saque el JSON de `content[0].text` a campos planos para que el nodo 5 (Switch) pueda leer `intent` directamente, y nodos 5-11 del resto del flujo
 
 ## Etapa 09 · Validación real — no iniciada
 
