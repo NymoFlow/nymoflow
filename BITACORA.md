@@ -181,6 +181,9 @@ Armando el workflow `Piloto - Asesor WhatsApp` en n8n, nodo por nodo (ver los 11
 
 ## Etapa 09 · Validación real — no iniciada
 
+## Reparto de trabajo (actualizado 2026-08-03)
+El 2026-07-31 Daniel había confirmado que cubría hasta el Paso 6-7 y dejaba todo el Paso 8 en adelante (flujo completo de 11 nodos) a cargo de Sergio. En la práctica, para el 2026-08-03 Daniel ya había avanzado por su cuenta los nodos 1-4 del flujo (webhook, extracción del payload, búsqueda de tenant, clasificación de intención con Claude) y se reservó los nodos 10-11 (respuesta a WhatsApp, guardado en `conversations`). Reparto vigente: nodos 1-4 y 10-11 — Daniel; nodos 5-9 (Switch de intención, queries a Silver, métricas en Gold, prompt final) — Sergio. Ver `docs/07-plan-de-trabajo-tecnico.md` actualizado.
+
 ---
 
 ## Notas de seguridad

@@ -57,14 +57,14 @@ Esquema ejecutado — ver `06-arquitectura-tecnica.md` sección 3 y `../schema.s
 - [x] Credencial de Postgres (host `postgres`, base `nymoflow` para las queries de negocio) — 2026-08-03
 - [x] Credencial con la API key de Anthropic — 2026-08-03, tipo HTTP Header Auth (`x-api-key`), nombrada "Anthropic API Key"
 
-## Paso 8 — Primer flujo (piloto)
+## Paso 8 — Primer flujo (piloto) (nodos 1-4 y 10-11: Daniel; nodos 5-9: Sergio)
 
 Ver `06-arquitectura-tecnica.md` sección 9 (flujo de 11 nodos, módulo Asesor reactivo) y sección 10 (trazas de ejemplo).
 
-- [ ] Armar el flujo completo en n8n
+- [ ] Armar el flujo completo en n8n (los 11 nodos)
 - [ ] Probar con datos de prueba usando el ejemplo del "artículo A" como guía
 
-## Paso 9 — Validación real
+## Paso 9 — Validación real (Sergio)
 
 - [ ] Elegir un caso propio o de un contacto cercano y correr el flujo completo de punta a punta, antes de ofrecerlo a un cliente pago
 
@@ -90,13 +90,14 @@ Lo que ya está listo (servidor, dominio, stack, base de datos completa, Twilio 
 - [ ] Nodos 5-9 del flujo (Switch de intención, queries a Silver, cálculo de métricas en Gold, prompt final a Claude) — **Sergio** (diseñó el modelo de datos, conoce mejor las fórmulas por vertical). **Punto abierto para resolver al armar el nodo 5**: las 3 categorías de intent (`recomendacion_compra`, `estado`, `otro`) no cubren bien preguntas de tipo "reporte/resumen" (ej. "¿cómo estuvieron las ventas del mes?") — decidir si se agrega una categoría nueva (ej. `reporte_periodo`) o si por ahora cae en `otro` con una respuesta genérica, hasta tener evidencia real de cuánto lo piden los clientes.
 
 **Sem. 3–9 ago — terminar el flujo**
-- [ ] Unir ambos bloques de nodos y probar de punta a punta con datos de prueba (ejemplo "artículo A") — **Daniel + Sergio**, sesión conjunta
+- [ ] Nodos 5-9 (Switch de intención, queries a Silver, cálculo de métricas en Gold, prompt final a Claude) — **Sergio**
+- [ ] Nodos 10-11 (envío de respuesta a WhatsApp, guardado en `conversations`) — **Daniel**
+- [ ] Unir todos los nodos y probar de punta a punta con datos de prueba (ejemplo "artículo A") — **Daniel + Sergio**
 
 **Sem. 10–16 ago — piloto real**
-- [ ] Elegir el caso real (propio o contacto cercano) — **Sergio** propone el caso, **Daniel** confirma viabilidad técnica (fuente de datos, conector necesario)
-- [ ] Validar de punta a punta con datos reales — **Daniel + Sergio**
+- [ ] Elegir el caso real (propio o contacto cercano) y validar de punta a punta con datos reales — **Sergio**, con **Daniel** confirmando viabilidad técnica si hace falta (fuente de datos, conector necesario)
 
-**Meta: piloto validado para el 16 de agosto de 2026** — ajustable según cuánto tiempo real le dediquen cada semana; esto es una propuesta de ritmo, no una fecha fija. La asignación por persona es una propuesta basada en quién ha llevado cada frente hasta ahora (Daniel = infraestructura/servidor, Sergio = modelo de datos/arquitectura) — ajustable si prefieren repartirlo distinto.
+**Meta: piloto validado para el 16 de agosto de 2026** — ajustable según cuánto tiempo real le dediquen cada semana; esto es una propuesta de ritmo, no una fecha fija. **Reparto vigente (actualizado 2026-08-03 por Daniel)**: Daniel armó los nodos 1-4 (adelantándose a la asignación original) y se queda con los nodos 10-11; los nodos 5-9 quedan a cargo de Sergio. Reemplaza el reparto propuesto el 2026-07-30 que asignaba nodos 1-3/10-11 a Daniel y 4-9 a Sergio.
 
 ## Nota — cómo trabajar juntos con Claude
 
