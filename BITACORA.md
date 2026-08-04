@@ -144,7 +144,10 @@ Aplicadas en `nymoflow` (servidor), en una sola transacción, verificado antes q
 - Probado end-to-end: mensaje real enviado por WhatsApp al número del Sandbox (`+14155238886`) llegó correctamente a la ejecución de n8n
 - **Nota para el nodo 2 del flujo (Code, extracción de `{from, text}`)**: el payload de Twilio es distinto al de la Graph API de Meta que asume el diseño original en `06-arquitectura-tecnica.md`. Twilio manda form-urlencoded (no JSON anidado), con los campos relevantes en la raíz: `From` (`whatsapp:+573208405708`), `Body` (el texto del mensaje), `WaId` (el número sin el prefijo `whatsapp:`). El nodo Code de extracción hay que armarlo contra este formato, no contra el de Meta — ajustar cuando se llegue a esa parte del flujo.
 
-## Etapa 07 · Credenciales en n8n — no iniciada
+## Etapa 07 · Credenciales en n8n — ✅ COMPLETA (2026-08-03)
+- **Postgres - nymoflow (negocio)**: host `postgres`, base `nymoflow`, usuario `n8n_flow` — conexión probada exitosamente
+- **Anthropic API Key**: tipo HTTP Header Auth, header `x-api-key` con la API key de Anthropic. Nota para cuando se arme el nodo HTTP Request que llama a Claude: faltan agregar ahí (no en la credencial) los headers `anthropic-version: 2023-06-01` y `content-type: application/json`
+
 ## Etapa 08 · Primer flujo (piloto) — no iniciada
 ## Etapa 09 · Validación real — no iniciada
 

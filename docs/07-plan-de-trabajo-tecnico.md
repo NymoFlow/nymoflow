@@ -55,7 +55,7 @@ Esquema ejecutado — ver `06-arquitectura-tecnica.md` sección 3 y `../schema.s
 ## Paso 7 — Credenciales dentro de n8n
 
 - [x] Credencial de Postgres (host `postgres`, base `nymoflow` para las queries de negocio) — 2026-08-03
-- [ ] Credencial con la API key de Anthropic
+- [x] Credencial con la API key de Anthropic — 2026-08-03, tipo HTTP Header Auth (`x-api-key`), nombrada "Anthropic API Key"
 
 ## Paso 8 — Primer flujo (piloto)
 
@@ -83,7 +83,7 @@ Lo que ya está listo (servidor, dominio, stack, base de datos completa, Twilio 
 
 **Sáb 1 – dom 2 ago — conectar todo**
 - [x] Paso 6: webhook de WhatsApp (Sandbox de Twilio → n8n) — **Daniel** (2026-08-03)
-- [ ] Paso 7: credencial de Anthropic en n8n — **Daniel** (API key ya disponible, falta cargarla como credencial en n8n)
+- [x] Paso 7: credencial de Anthropic en n8n — **Daniel** (2026-08-03)
 - [ ] Armar nodos 1-3 y 10-11 del flujo (webhook, extracción del payload, envío de respuesta a WhatsApp, guardado en `conversations`) — **Daniel**
 - [ ] Armar nodos 4-9 del flujo (clasificación de intención, queries a Silver, cálculo de métricas en Gold, prompt final a Claude) — **Sergio** (diseñó el modelo de datos, conoce mejor las fórmulas por vertical)
 
