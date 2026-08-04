@@ -35,7 +35,9 @@ Sergio trajo su propia carpeta de trabajo (`Flow/`) con documentación mucho má
 - **GitHub**: ✅ hecho (2026-07-30). Organización `NymoFlow` creada bajo la cuenta personal de Daniel (`DannyRojas18`) — se prefirió Organization sobre una cuenta compartida con contraseña única, porque permite que cada persona (Daniel, Sergio) tenga su propio login y ambos sean "Owner" sin depender de una sola contraseña. Repo privado creado: `github.com/NymoFlow/nymoflow`, primer commit subido (`README.md`, `schema.sql`, PDF del plan). `gh` CLI instalado localmente vía Homebrew y autenticado como `DannyRojas18`.
   - ✅ Sergio ya tiene su cuenta de GitHub y fue invitado como **Owner** de la organización `NymoFlow` (2026-07-30)
   - `.gitignore` creado: excluye `.claude/`, `.env`, `.DS_Store` — importante, `.claude/settings.local.json` tenía el token admin de Vaultwarden en texto plano (quedó ahí por un comando `curl` autorizado en sesión), nunca se subió al repo
-- Anthropic Console, Meta/WhatsApp o Twilio: aún pendientes
+- **Anthropic Console**: ✅ hecho (2026-07-31). El pago con tarjeta de Sergio no pasaba la autenticación; Daniel lo resolvió con su propia tarjeta. API key generada y guardada en Vaultwarden, tope de gasto mensual configurado en `platform.claude.com`.
+- **Twilio**: ✅ hecho — cuenta creada, WhatsApp Sandbox activado, Account SID/Auth Token guardados en Vaultwarden (ver `docs/07-plan-de-trabajo-tecnico.md`)
+- Meta/WhatsApp Business API de producción: pendiente, no bloquea el piloto (Sandbox de Twilio ya lo destrabó)
 
 ## Etapa 02 · Servidor — ✅ COMPLETA (2026-07-29)
 - Proveedor: **Contabo**

@@ -19,7 +19,7 @@ Cuenta del proyecto: `nymo.admin@gmail.com`
 ## Paso 1 — Cuentas de servicio (con la cuenta de Gmail nueva)
 
 - [x] GitHub — Organización `NymoFlow` creada (mejor que cuenta compartida: cada uno con su propio login, ambos Owner), repo privado `github.com/NymoFlow/nymoflow`. **Pendiente**: Sergio crear su cuenta e invitarlo como Owner.
-- [ ] Anthropic Console (`platform.claude.com`) — API key de Claude. **Bloqueado**: el pago con tarjeta no pasa la autenticación — probablemente compras internacionales desactivadas en el banco, Sergio está resolviendo eso.
+- [x] Anthropic Console (`platform.claude.com`) — pago resuelto con la tarjeta de Daniel (2026-07-31), API key generada y guardada en Vaultwarden, tope de gasto mensual configurado.
 - [x] Twilio — cuenta creada (org `NymoFlow`), WhatsApp Sandbox activado y probado con mensaje de prueba. **Pendiente: Daniel guarda el Account SID y el Auth Token en Vaultwarden** (Sergio los generó, Daniel los guarda).
 - [ ] Meta for Developers — WhatsApp Business API de producción, para cuando el piloto con Twilio esté validado — **bloquea el Paso 6** en su forma final, pero el Sandbox de Twilio ya destrabó el piloto
 
@@ -75,7 +75,7 @@ Ver `06-arquitectura-tecnica.md` sección 9 (flujo de 11 nodos, módulo Asesor r
 Lo que ya está listo (servidor, dominio, stack, base de datos completa, Twilio Sandbox) cubre casi toda la parte pesada. Lo que queda es rápido si no hay más bloqueos de pago.
 
 **Jue 30 – vie 31 jul — destrabar cuentas**
-- [ ] Resolver el pago de Anthropic — **Sergio** (resolver compras internacionales con su banco; si no destraba antes del sábado, **Daniel** prueba con su propia tarjeta como plan B)
+- [x] Resolver el pago de Anthropic — **Daniel** resolvió con su propia tarjeta (2026-07-31), API key guardada en Vaultwarden y tope mensual configurado
 - [x] Guardar Account SID/Auth Token de Twilio en Vaultwarden — **Daniel** (2026-07-31)
 - [ ] Confirmar 2FA activo en el Gmail del proyecto — **Daniel** (tiene la cuenta madre a mano)
 - [ ] Paso 7: credencial de Postgres en n8n — **Daniel** (ya se puede hacer, no depende de Anthropic)
@@ -83,7 +83,7 @@ Lo que ya está listo (servidor, dominio, stack, base de datos completa, Twilio 
 
 **Sáb 1 – dom 2 ago — conectar todo**
 - [ ] Paso 6: webhook de WhatsApp (Sandbox de Twilio → n8n) — **Daniel**
-- [ ] Paso 7: credencial de Anthropic en n8n — **Daniel** (en cuanto Sergio tenga la API key)
+- [ ] Paso 7: credencial de Anthropic en n8n — **Daniel** (API key ya disponible, falta cargarla como credencial en n8n)
 - [ ] Armar nodos 1-3 y 10-11 del flujo (webhook, extracción del payload, envío de respuesta a WhatsApp, guardado en `conversations`) — **Daniel**
 - [ ] Armar nodos 4-9 del flujo (clasificación de intención, queries a Silver, cálculo de métricas en Gold, prompt final a Claude) — **Sergio** (diseñó el modelo de datos, conoce mejor las fórmulas por vertical)
 
