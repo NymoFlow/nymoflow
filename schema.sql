@@ -6,6 +6,11 @@
 -- Estado en la base real del servidor (`nymoflow`, ver BITACORA.md) al
 -- 2026-07-30: todo lo de más abajo está aplicado, incluidas las 4 mejoras
 -- de Sergio (migradas el 2026-07-30, ver BITACORA.md Etapa 05).
+--
+-- PENDIENTE DE APLICAR (rediseño del flujo, acordado 2026-08-04/05, ver
+-- docs/07-plan-de-trabajo-tecnico.md Paso 8): tenants.limite_costo_mensual,
+-- conversations.tipo_tarea, la tabla solicitudes_pendientes, y la tabla
+-- catalogo_formulas, marcadas abajo. Todavía no están en el servidor.
 
 -- ============================================================
 -- Bronze — aterrizaje crudo
@@ -33,6 +38,7 @@ CREATE TABLE tenants (
   whatsapp_phone_id TEXT UNIQUE NOT NULL,
   vertical TEXT NOT NULL,        -- 'retail', 'ganaderia', 'servicios', 'contabilidad', 'prestamos'
   business_rules JSONB,          -- umbrales y tono, por cliente
+  limite_costo_mensual NUMERIC,  -- PENDIENTE (2026-08-04): tope de gasto en USD/mes; NULL = sin límite (tenant de prueba). Se compara contra SUM(conversations.costo_estimado) del mes antes de ejecutar una solicitud nueva — ver 06-arquitectura-tecnica.md sección 9.1
   created_at TIMESTAMPTZ DEFAULT now()
 );
 
@@ -71,6 +77,7 @@ CREATE TABLE conversations (
   tokens_input INTEGER,
   tokens_output INTEGER,
   costo_estimado NUMERIC,
+  tipo_tarea TEXT,               -- PENDIENTE (2026-08-04): 'programada', 'orden_usuario', 'solicitud_nueva' — ver 06-arquitectura-tecnica.md sección 9.1
   created_at TIMESTAMPTZ DEFAULT now()
 );
 
@@ -134,6 +141,44 @@ CREATE TABLE tenant_integrations (
   updated_at TIMESTAMPTZ DEFAULT now()
 );
 
+-- PENDIENTE (2026-08-04) — parte del rediseño del flujo: cuando el
+-- servicio de razonamiento (06-arquitectura-tecnica.md sección 9.1) recibe
+-- una "solicitud nueva" (algo que el sistema no sabe hacer todavía), no
+-- ejecuta de una — guarda aquí qué le propuso al cliente y espera que
+-- confirme. Es la versión chica de "planeación": un registro de una sola
+-- propuesta, no una tabla de pasos — si más adelante hace falta trackear
+-- tareas de varios pasos, se le agregan columnas a esta misma tabla.
+CREATE TABLE solicitudes_pendientes (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  tenant_id UUID REFERENCES tenants(id),
+  user_phone TEXT NOT NULL,
+  mensaje_original TEXT NOT NULL,
+  tipo TEXT NOT NULL,                 -- 'conocida' o 'nueva' — PENDIENTE (2026-08-05): con confirmar-siempre, también se guardan aquí las conocidas en espera de que el cliente confirme, no solo las nuevas
+  nombre_tecnico_catalogo TEXT,       -- PENDIENTE (2026-08-05): si tipo='conocida', qué fila de catalogo_formulas ejecutar al confirmar; NULL si tipo='nueva'
+  propuesta TEXT NOT NULL,            -- resumen mostrado al cliente para confirmar ("Entendí que quieres X, ¿es correcto?")
+  costo_estimado NUMERIC,
+  status TEXT NOT NULL DEFAULT 'pendiente',  -- 'pendiente', 'confirmada', 'rechazada', 'expirada'
+  created_at TIMESTAMPTZ DEFAULT now(),
+  resolved_at TIMESTAMPTZ
+);
+
+-- PENDIENTE (2026-08-05) — catálogo de fórmulas Gold contra el que el
+-- servicio de razonamiento clasifica cada mensaje (06-arquitectura-tecnica.md
+-- sección 9.1, paso 1) y de donde saca el texto fijo para confirmar con el
+-- cliente (paso 2) — decidido en debate de arquitectura para que agregar una
+-- fórmula sea una fila nueva, no un cambio de código ni un texto embebido en
+-- el prompt del servicio. Un vertical puede tener varias fórmulas; el par
+-- (vertical, nombre_tecnico) es único.
+CREATE TABLE catalogo_formulas (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  vertical TEXT NOT NULL,             -- mismo dominio que tenants.vertical: 'retail', 'ganaderia', 'servicios', 'contabilidad', 'prestamos'
+  nombre_tecnico TEXT NOT NULL,       -- id interno usado por el servicio, ej. 'reporte_ventas', 'rotacion_inventario'
+  descripcion_para_clasificar TEXT NOT NULL,  -- lo que ve el modelo barato al decidir cuál fórmula aplica al mensaje del cliente
+  descripcion_canonica TEXT NOT NULL, -- texto fijo con el que se confirma al cliente ("Entendí que quieres {descripcion_canonica}, ¿confirmo?"), no se genera con modelo
+  activo BOOLEAN NOT NULL DEFAULT true,
+  created_at TIMESTAMPTZ DEFAULT now()
+);
+
 CREATE INDEX idx_entities_tenant ON entities(tenant_id);
 CREATE INDEX idx_events_entity_date ON events(entity_id, event_date);
 CREATE INDEX idx_events_tenant ON events(tenant_id);
@@ -141,3 +186,6 @@ CREATE INDEX idx_entity_relations_parent ON entity_relations(tenant_id, parent_e
 CREATE INDEX idx_entity_relations_child ON entity_relations(tenant_id, child_entity_id);
 CREATE INDEX idx_tenant_integrations_tenant ON tenant_integrations(tenant_id);
 CREATE UNIQUE INDEX idx_tenant_integrations_unique ON tenant_integrations(tenant_id, provider, account_email);
+CREATE INDEX idx_solicitudes_pendientes_tenant ON solicitudes_pendientes(tenant_id, status);
+CREATE UNIQUE INDEX idx_catalogo_formulas_vertical_nombre ON catalogo_formulas(vertical, nombre_tecnico);
+CREATE INDEX idx_catalogo_formulas_vertical_activo ON catalogo_formulas(vertical, activo);

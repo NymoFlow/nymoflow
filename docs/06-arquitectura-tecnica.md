@@ -71,6 +71,7 @@ CREATE TABLE tenants (
   whatsapp_phone_id TEXT UNIQUE NOT NULL,
   vertical TEXT NOT NULL,          -- 'retail', 'ganaderia', 'servicios', 'contabilidad', 'prestamos'
   business_rules JSONB,            -- umbrales y tono, por cliente
+  limite_costo_mensual NUMERIC,    -- pendiente (2026-08-04): tope de gasto/mes; NULL = sin límite — ver sección 9.1
   created_at TIMESTAMPTZ DEFAULT now()
 );
 
@@ -169,6 +170,39 @@ CREATE TABLE conversations (
   tokens_input INTEGER,
   tokens_output INTEGER,
   costo_estimado NUMERIC,
+  tipo_tarea TEXT,                 -- pendiente (2026-08-04): 'programada' | 'orden_usuario' | 'solicitud_nueva' — ver sección 9.1
+  created_at TIMESTAMPTZ DEFAULT now()
+);
+
+-- Pendiente (2026-08-04): registro de "esto le propuse al cliente, esto
+-- respondió" para el paso de confirmación de solicitudes nuevas — ver
+-- sección 9.1. Versión chica de "planeación": un registro de una sola
+-- propuesta, no una tabla de pasos.
+CREATE TABLE solicitudes_pendientes (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  tenant_id UUID REFERENCES tenants(id),
+  user_phone TEXT NOT NULL,
+  mensaje_original TEXT NOT NULL,
+  tipo TEXT NOT NULL,               -- 'conocida' o 'nueva' — con confirmar-siempre, también guarda conocidas en espera
+  nombre_tecnico_catalogo TEXT,     -- si tipo='conocida', qué fila de catalogo_formulas ejecutar al confirmar
+  propuesta TEXT NOT NULL,         -- resumen mostrado al cliente ("Entendí que quieres X, ¿es correcto?")
+  costo_estimado NUMERIC,
+  status TEXT NOT NULL DEFAULT 'pendiente',  -- 'pendiente', 'confirmada', 'rechazada', 'expirada'
+  created_at TIMESTAMPTZ DEFAULT now(),
+  resolved_at TIMESTAMPTZ
+);
+
+-- Pendiente (2026-08-05): catálogo de fórmulas Gold contra el que el
+-- servicio de razonamiento clasifica cada mensaje (sección 9.1, paso 1) y de
+-- donde saca el texto fijo para confirmar con el cliente (paso 2) — así
+-- agregar una fórmula es una fila nueva, no un cambio de código.
+CREATE TABLE catalogo_formulas (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  vertical TEXT NOT NULL,             -- mismo dominio que tenants.vertical
+  nombre_tecnico TEXT NOT NULL,       -- id interno, ej. 'reporte_ventas'
+  descripcion_para_clasificar TEXT NOT NULL,  -- lo que ve el modelo barato al clasificar
+  descripcion_canonica TEXT NOT NULL, -- texto fijo para confirmar al cliente, no se genera con modelo
+  activo BOOLEAN NOT NULL DEFAULT true,
   created_at TIMESTAMPTZ DEFAULT now()
 );
 
@@ -179,6 +213,9 @@ CREATE INDEX idx_entity_relations_parent ON entity_relations(tenant_id, parent_e
 CREATE INDEX idx_entity_relations_child ON entity_relations(tenant_id, child_entity_id);
 CREATE INDEX idx_tenant_integrations_tenant ON tenant_integrations(tenant_id);
 CREATE UNIQUE INDEX idx_tenant_integrations_unique ON tenant_integrations(tenant_id, provider, account_email);
+CREATE INDEX idx_solicitudes_pendientes_tenant ON solicitudes_pendientes(tenant_id, status);
+CREATE UNIQUE INDEX idx_catalogo_formulas_vertical_nombre ON catalogo_formulas(vertical, nombre_tecnico);
+CREATE INDEX idx_catalogo_formulas_vertical_activo ON catalogo_formulas(vertical, activo);
 ```
 
 ### 3.3 Gold — métricas de negocio
@@ -389,54 +426,79 @@ Para validar rápido antes de invertir en VPS propio: n8n Cloud + sandbox de Twi
 
 ---
 
-## 9. El flujo en n8n — módulo Asesor reactivo, nodo por nodo
+## 9. El flujo — módulo Asesor reactivo
+
+> **Rediseño (2026-08-04)**: las 3 categorías fijas de intención (`recomendacion_compra | estado | otro`) no alcanzan — no cubren bien preguntas de tipo reporte/resumen, y cualquier pregunta nueva que no encaje se quedaba sin buena respuesta. Se decidió con Daniel sacar el razonamiento de n8n a un servicio aparte en Python — n8n queda solo para lo que es integración pura (recibir el mensaje, guardar el resultado), no para decidir qué hacer con él. Ver `docs/10-arquitectura-objetivo-multiagente.md` sección 5.8 — esta es la versión chica de esa misma decisión, hecha ya en vez de esperar.
+
+n8n hace los pasos de integración; el razonamiento (qué está pidiendo el cliente, qué calcular, qué responder) vive en el servicio de la sección 9.1:
 
 ```
-1. Webhook           → recibe POST de Meta en /webhook/whatsapp-in
-2. Code              → extrae { from, text } del payload de Meta
+1. Webhook           → recibe POST de Twilio (Sandbox de WhatsApp) en /webhook/whatsapp-in
+2. Code              → extrae { from, text } del payload de Twilio (WaId, Body)
 3. Postgres (SELECT) → busca tenant por remitente (from) contra tenant_users
-4. HTTP Request      → Claude clasifica intención
-5. Switch            → según intent: recomendacion_compra | estado | otro
-6. Postgres (SELECT) → busca entity_id por nombre + tenant_id
-7. Postgres (SELECT) → trae eventos de esa entidad (últimos 90-180 días) — Silver
-8. Code              → calcula métricas determinísticas (JS, no IA) — Gold
-9. HTTP Request      → Claude responde con pregunta + métricas + reglas de negocio
-10. HTTP Request     → POST a Graph API, envía la respuesta por WhatsApp
-11. Postgres (INSERT)→ guarda todo en conversations (auditoría y costo)
+4. HTTP Request      → llama al servicio de razonamiento (Python) — ver sección 9.1
+10. HTTP Request     → envía la respuesta del servicio por WhatsApp
+11. Postgres (INSERT)→ guarda todo en conversations (auditoría, costo, tipo de tarea)
 ```
 
-Los otros módulos de capacidad (sección 4) son variaciones de este mismo esqueleto: **Alertas proactivas** cambia el nodo 1 por un trigger programado en vez de un webhook entrante; **Procesamiento por lotes** cambia los nodos 6-9 por un pipeline de documentos sobre `raw_ingestions`; **Captura en vivo** cambia el nodo 10 por una actualización a un tablero en vez de una respuesta puntual.
+Se mantiene la numeración original de nodos 1-4 y 10-11 (así los referencian `BITACORA.md` y `07-plan-de-trabajo-tecnico.md`) y que los antiguos nodos 5-9 dejan de ser nodos de n8n: esa lógica se explica en la sección 9.1. **Aclaración explícita (2026-08-05)**: el nodo 4 que Daniel ya construyó y probó (`BITACORA.md` Etapa 08, 2026-08-03) es un HTTP Request que llama directo a la API de Claude con el prompt de las 3 categorías fijas — ese nodo **se reemplaza, no se reutiliza**: la URL, credencial y body cambian para apuntar al servicio de razonamiento en vez de a Anthropic directamente. No es trabajo nuevo sin más, es reconfigurar un nodo ya funcionando.
+
+Los otros módulos de capacidad (sección 4) son variaciones de este mismo esqueleto: **Alertas proactivas** cambia el nodo 1 por un trigger programado en vez de un webhook entrante; **Procesamiento por lotes** cambia el paso de razonamiento por un pipeline de documentos sobre `raw_ingestions`; **Captura en vivo** cambia el nodo 10 por una actualización a un tablero en vez de una respuesta puntual.
+
+### 9.1 El servicio de razonamiento (Python)
+
+Recibe el mensaje ya identificado (a qué tenant pertenece, con sus `business_rules`) y sigue siempre estos pasos, en este orden, antes de hacer nada más caro:
+
+1. **Clasificar contra el catálogo (modelo barato)** — una llamada a un modelo barato/rápido (el "dispatcher liviano" de `10-arquitectura-objetivo-multiagente.md` sección 5.2) recibe el mensaje del cliente **y las filas activas de `catalogo_formulas`** (`nombre_tecnico` + `descripcion_para_clasificar`, filtradas por el `vertical` del tenant), y responde cuál `nombre_tecnico` aplica, o "ninguna" si no hay match. Esto no es un `switch` de categorías fijas ni comparación de texto — el modelo entiende el objetivo aunque el cliente lo escriba distinto cada vez ("dame el reporte de ventas" y "damr el infore de ventas" deben mapear a la misma fila, `reporte_ventas`). Agregar una fórmula nueva es un `INSERT` en `catalogo_formulas`, no una condición nueva en código ni un despliegue.
+2. **Confirmar siempre, con el término canónico del catálogo** — antes de ejecutar cualquier cosa (conocida o nueva), el servicio guarda la propuesta en `solicitudes_pendientes` (`tipo='conocida'` + `nombre_tecnico_catalogo`, o `tipo='nueva'` sin ese campo; `status='pendiente'`) y responde al cliente qué entendió, esperando confirmación. El texto de confirmación **no repite las palabras del cliente** — usa `catalogo_formulas.descripcion_canonica` de la fila que matcheó (ej. si `reporte_ventas.descripcion_canonica = "el resumen de ventas del período"`, la confirmación dice *"Entendí que quieres el resumen de ventas del período, ¿confirmo?"*, aunque el cliente haya escrito "informe" o "reporte"). Esta parte del mensaje es texto fijo de la tabla, no necesita otra llamada a modelo. Es también la red de seguridad contra una mala clasificación: si el paso 1 se equivocó, el cliente lo nota en esta confirmación y puede corregir antes de que se ejecute nada.
+
+   Guardar en `solicitudes_pendientes` (y no solo responder) es necesario porque cada mensaje de WhatsApp dispara el flujo de n8n desde cero (nodo 1 otra vez) — no hay memoria de proceso entre el mensaje que pregunta y el que confirma. Por eso, **antes del paso 1**, el servicio siempre revisa primero si hay una `solicitudes_pendientes` con `status='pendiente'` reciente para ese `tenant_id` + `user_phone`: si la hay, este mensaje se trata como respuesta a esa confirmación (no se reclasifica); si no la hay, sigue el flujo normal desde el paso 1.
+
+**Por qué tabla y no árbol de decisión con palabras clave antes del modelo**: se evaluó agregar un paso 0 de matching por sinónimos en Python puro (más barato, evita la llamada a modelo en casos obvios), pero se descartó para el piloto — con un catálogo de 3-5 fórmulas el ahorro es marginal y ese tipo de lógica es exactamente la que se volvió difícil de mantener con las 3 categorías fijas que se acaban de abandonar (ver nota de rediseño arriba). El único costo de mantenimiento real que sí vale la pena resolver ya es que el catálogo no viva embebido en el prompt del servicio — de ahí la tabla: agregar el segundo tenant de retail no debe tocar código Python, solo `catalogo_formulas`.
+3. **Ejecutar (determinístico) si el cliente confirma**:
+   - **Conocida** (match contra el catálogo) — consulta Silver, calcula en Gold con código fijo (la fórmula ya está definida, no cambia según cómo se pidió), y redacta la respuesta final con Claude. Hace el trabajo que antes hacían los nodos 5-9, en un solo lugar más fácil de corregir. Marca `solicitudes_pendientes.status='confirmada'`, `resolved_at=now()`.
+   - **Nueva** (sin match) — solo se llega aquí si el cliente ya confirmó en el paso anterior; ejecuta lo propuesto o, si la solicitud requiere más trabajo del que el servicio resuelve solo, queda documentado como pendiente de construcción manual (fuera del alcance del piloto).
+   - Si el cliente responde que no / pide modificar — marca `status='rechazada'`, no ejecuta nada, pregunta de nuevo si aplica.
+4. **Tarea programada / por evento** — no pasa por esta conversación; se dispara aparte en n8n (cron, o un evento como "llegó un documento nuevo"), igual que ya hacen hoy los conectores.
+
+**Control de gasto — dos mecanismos, por tenant** (nunca se mezcla el consumo entre clientes, siempre por `tenant_id`):
+- **Bloqueo duro**: antes de ejecutar una solicitud nueva, el servicio compara `SUM(conversations.costo_estimado)` del mes contra `tenants.limite_costo_mensual` (si el tenant tiene uno configurado). Si se pasó, no ejecuta — avisa al cliente en vez de seguir gastando. Es el mismo mecanismo que ya describe la sección 7.3 para el tope de plan, aplicado ahora también al camino más caro (solicitudes nuevas), no solo a preguntas conocidas.
+- **Aviso progresivo**: cada vez que el consumo del mes cruza un nuevo múltiplo de 20% de `limite_costo_mensual` (20%, 40%, 60%, 80%, 100%), se agrega una línea corta a la respuesta normal (ej. *"(llevas $X de $Y este mes)"*) — no en cada mensaje, solo al cruzar el umbral, para no meter ruido en preguntas triviales pero sí hacer visible el consumo antes de que sea sorpresa. Complementa al "consumo visible bajo demanda" de `10-arquitectura-objetivo-multiagente.md` sección 4 (esto es proactivo; lo bajo demanda sigue disponible siempre que el cliente pregunte directamente).
+
+Lo que este servicio **no hace todavía**, a propósito: no reparte entre varios agentes según el rubro del cliente (eso es la sección 5.2 de `10-arquitectura-objetivo-multiagente.md`, y solo hace falta el día que haya más de un rubro real compitiendo por el mismo catálogo — hoy solo existe el tenant de prueba de retail).
 
 ---
 
 ## 10. Dos trazas completas de ejemplo (módulo Asesor reactivo)
 
+Estos ejemplos se armaron antes del rediseño de la sección 9.1. Ya no se leen contra un `intent` de 3 categorías fijas — los pasos ahora ocurren dentro del servicio de razonamiento, identificando directamente qué fórmula Gold aplica. La lógica de cálculo no cambió, solo cómo se llega a ella.
+
 ### Ejemplo 1 — Comerciante: "¿Debería volver a comprar el artículo A?"
 
-Nodo 4 → `{"intent":"recomendacion_compra","entity_name":"Articulo A"}`
+Servicio, paso "identificar tarea" → orden del usuario conocida, `entity_name: "Articulo A"`, aplica la fórmula de rotación de inventario (no una categoría fija — el servicio la reconoce contra el catálogo real de fórmulas Gold).
 
-Nodo 7, eventos (90 días): 3 ventas de 1 unidad, inventario actual 40.
+Servicio, paso "consultar Silver", eventos (90 días): 3 ventas de 1 unidad, inventario actual 40.
 
-Nodo 8:
+Servicio, paso "calcular Gold":
 ```js
 const rotacionMensual = 3 / (90/30);              // 1
 const diasInventario = 40 / (3/90);                // 1200 días
 ```
 
-Nodo 9: *"No, el artículo A solo vendió 3 unidades en los últimos 90 días y tienes 40 en bodega — a ese ritmo te dura más de tres años. No conviene comprar más por ahora."*
+Servicio, paso "redactar respuesta": *"No, el artículo A solo vendió 3 unidades en los últimos 90 días y tienes 40 en bodega — a ese ritmo te dura más de tres años. No conviene comprar más por ahora."*
 
 ### Ejemplo 2 — Ganadería: "¿Ya debería vender el lote 5?"
 
-Nodo 7: compra 250kg ($1.800.000), pesaje actual 320kg, alimento $450.000, veterinario $50.000, precio mercado $9.000/kg.
+Servicio, paso "consultar Silver": compra 250kg ($1.800.000), pesaje actual 320kg, alimento $450.000, veterinario $50.000, precio mercado $9.000/kg.
 
-Nodo 8:
+Servicio, paso "calcular Gold":
 ```js
 const gananciaDiaria = (320 - 250) / 45;                    // 1.55 kg/día
 const costoPorKgGanado = (450000 + 50000) / (320 - 250);    // 7.143/kg
 const margenHoy = (320*9000) - 500000 - 1800000;             // 580.000
 ```
 
-Nodo 9: *"El lote 5 lleva 45 días, gana 1.55 kg/día y tu costo de engorde va en $7.143/kg. Si vendes hoy a $9.000/kg, tu margen es de $580.000. Todavía no es el punto óptimo para vender."*
+Servicio, paso "redactar respuesta": *"El lote 5 lleva 45 días, gana 1.55 kg/día y tu costo de engorde va en $7.143/kg. Si vendes hoy a $9.000/kg, tu margen es de $580.000. Todavía no es el punto óptimo para vender."*
 
 Mismo flujo, mismo motor de cálculo genérico — solo cambian los tipos de evento y la fórmula del nodo 8 según el vertical del tenant.
 
