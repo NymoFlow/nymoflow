@@ -81,7 +81,7 @@ Orden de construcción, cada paso probado con datos reales antes de seguir al si
 
 - [x] 1. Agregar a la base: tablas `solicitudes_pendientes` y `catalogo_formulas`, `tenants.limite_costo_mensual`, `conversations.tipo_tarea` — **Daniel** (2026-08-06)
 - [x] 2. Poblar `catalogo_formulas` con las fórmulas Gold del vertical del piloto (retail) — **Daniel** (2026-08-06): 5 fórmulas insertadas (`rotacion_inventario`, `reporte_ventas`, `producto_mas_vendido`, `estado_inventario`, `margen_producto`)
-- [ ] 3. Armar el servicio de razonamiento en Python, primero solo (sin conectar a n8n) — **Daniel**:
+- [ ] 3. Armar el servicio de razonamiento en Python, primero solo (sin conectar a n8n) — **Daniel**. **Arranque hecho (2026-08-06)**: código en `servicio-razonamiento/` (FastAPI), contenedor `razonamiento` corriendo en el servidor sin puerto público, en la red interna con `postgres`/`n8n`; health check probado. Falta la lógica real:
   - [ ] Clasifica el mensaje contra las filas activas de `catalogo_formulas` del vertical del tenant, con un modelo barato (match a un `nombre_tecnico`, o "nueva" si no hay match) — no comparación de texto ni categorías fijas
   - [ ] Confirma siempre con el cliente, usando la descripción canónica del catálogo (no repite las palabras del cliente) — espera confirmación antes de ejecutar, sea conocida o nueva
   - [ ] Conocida y confirmada: consulta Silver, calcula en Gold (código fijo), redacta con Claude — reemplaza lo que iban a ser los nodos 5-9
