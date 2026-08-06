@@ -80,7 +80,7 @@ Esquema ejecutado — ver `06-arquitectura-tecnica.md` sección 3 y `../schema.s
 Orden de construcción, cada paso probado con datos reales antes de seguir al siguiente (tenant de prueba "Tienda de Prueba"):
 
 - [x] 1. Agregar a la base: tablas `solicitudes_pendientes` y `catalogo_formulas`, `tenants.limite_costo_mensual`, `conversations.tipo_tarea` — **Daniel** (2026-08-06)
-- [ ] 2. Poblar `catalogo_formulas` con las fórmulas Gold del vertical del piloto (retail): `nombre_tecnico`, `descripcion_para_clasificar` y `descripcion_canonica` de cada una (ej. `reporte_ventas` / "el resumen de ventas del período") — **Daniel**. Vive en la base, no en el prompt del servicio, para que agregar una fórmula sea un `INSERT`, no un cambio de código
+- [x] 2. Poblar `catalogo_formulas` con las fórmulas Gold del vertical del piloto (retail) — **Daniel** (2026-08-06): 5 fórmulas insertadas (`rotacion_inventario`, `reporte_ventas`, `producto_mas_vendido`, `estado_inventario`, `margen_producto`)
 - [ ] 3. Armar el servicio de razonamiento en Python, primero solo (sin conectar a n8n) — **Daniel**:
   - [ ] Clasifica el mensaje contra las filas activas de `catalogo_formulas` del vertical del tenant, con un modelo barato (match a un `nombre_tecnico`, o "nueva" si no hay match) — no comparación de texto ni categorías fijas
   - [ ] Confirma siempre con el cliente, usando la descripción canónica del catálogo (no repite las palabras del cliente) — espera confirmación antes de ejecutar, sea conocida o nueva
