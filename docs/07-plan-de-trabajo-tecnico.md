@@ -57,7 +57,7 @@ Esquema ejecutado — ver `06-arquitectura-tecnica.md` sección 3 y `../schema.s
 - [x] Credencial de Postgres (host `postgres`, base `nymoflow` para las queries de negocio) — 2026-08-03
 - [x] Credencial con la API key de Anthropic — 2026-08-03, tipo HTTP Header Auth (`x-api-key`), nombrada "Anthropic API Key"
 
-## Paso 8 — Primer flujo (piloto) (nodos 1-4 y 10-11: Daniel; servicio de razonamiento: Sergio)
+## Paso 8 — Primer flujo (piloto) (nodos 1-4, 10-11 y servicio de razonamiento: Daniel)
 
 **Rediseño acordado con Daniel (2026-08-04, por WhatsApp)**: las 3 categorías fijas de intención no cubren bien lo que preguntan los clientes reales. Se saca el razonamiento de n8n a un servicio aparte en Python — n8n queda solo para integraciones (recibir, enviar, guardar). Ver `06-arquitectura-tecnica.md` sección 9 y 9.1 (diseño actualizado) y sección 10 (trazas de ejemplo, siguen valiendo).
 
@@ -75,17 +75,19 @@ Esquema ejecutado — ver `06-arquitectura-tecnica.md` sección 3 y `../schema.s
 
 **Aclaración sobre el nodo 4 (2026-08-05)**: a diferencia de los nodos 1-3, el nodo 4 **sí** es trabajo ya construido y probado (`BITACORA.md` Etapa 08, 2026-08-03) que hay que reconfigurar, no solo un nodo pendiente que cambió de diseño antes de existir. Hoy es un HTTP Request que llama directo a la API de Claude con el prompt de las 3 categorías fijas — Daniel tiene que reemplazar esa configuración (URL, credencial, body) por una llamada al servicio de razonamiento. La credencial de Anthropic que usaba ese nodo deja de usarse ahí (el servicio Python usa su propia).
 
+**Reasignación (2026-08-06)**: Daniel toma el servicio de razonamiento completo (pasos 1-3 de abajo, incluido poblar el catálogo de fórmulas) — ya no es trabajo de Sergio. Pendiente avisarle a Sergio del cambio.
+
 Orden de construcción, cada paso probado con datos reales antes de seguir al siguiente (tenant de prueba "Tienda de Prueba"):
 
-- [ ] 1. Agregar a la base: tablas `solicitudes_pendientes` y `catalogo_formulas`, `tenants.limite_costo_mensual`, `conversations.tipo_tarea` — **Sergio**. Ya están en `schema.sql`, falta aplicarlas en el servidor
-- [ ] 2. Poblar `catalogo_formulas` con las fórmulas Gold del vertical del piloto (retail): `nombre_tecnico`, `descripcion_para_clasificar` y `descripcion_canonica` de cada una (ej. `reporte_ventas` / "el resumen de ventas del período") — **Sergio**. Vive en la base, no en el prompt del servicio, para que agregar una fórmula sea un `INSERT`, no un cambio de código
-- [ ] 3. Armar el servicio de razonamiento en Python, primero solo (sin conectar a n8n) — **Sergio**:
+- [ ] 1. Agregar a la base: tablas `solicitudes_pendientes` y `catalogo_formulas`, `tenants.limite_costo_mensual`, `conversations.tipo_tarea` — **Daniel**. Ya están en `schema.sql`, falta aplicarlas en el servidor
+- [ ] 2. Poblar `catalogo_formulas` con las fórmulas Gold del vertical del piloto (retail): `nombre_tecnico`, `descripcion_para_clasificar` y `descripcion_canonica` de cada una (ej. `reporte_ventas` / "el resumen de ventas del período") — **Daniel**. Vive en la base, no en el prompt del servicio, para que agregar una fórmula sea un `INSERT`, no un cambio de código
+- [ ] 3. Armar el servicio de razonamiento en Python, primero solo (sin conectar a n8n) — **Daniel**:
   - [ ] Clasifica el mensaje contra las filas activas de `catalogo_formulas` del vertical del tenant, con un modelo barato (match a un `nombre_tecnico`, o "nueva" si no hay match) — no comparación de texto ni categorías fijas
   - [ ] Confirma siempre con el cliente, usando la descripción canónica del catálogo (no repite las palabras del cliente) — espera confirmación antes de ejecutar, sea conocida o nueva
   - [ ] Conocida y confirmada: consulta Silver, calcula en Gold (código fijo), redacta con Claude — reemplaza lo que iban a ser los nodos 5-9
   - [ ] Nueva y confirmada: propone qué entendió + costo estimado, guarda en `solicitudes_pendientes`, espera confirmación en un mensaje posterior antes de ejecutar
   - [ ] Revisa `tenants.limite_costo_mensual` antes de ejecutar una solicitud nueva (bloqueo duro) y agrega aviso de consumo a la respuesta cada vez que se cruza un múltiplo de 20% del límite (aviso progresivo)
-- [ ] 4. Conectar el nodo 4 de n8n para que llame a este servicio (en vez de clasificar directo como hoy) — **Sergio + Daniel**, probar con un WhatsApp real al Sandbox
+- [ ] 4. Conectar el nodo 4 de n8n para que llame a este servicio (en vez de clasificar directo como hoy) — **Daniel**, probar con un WhatsApp real al Sandbox
 - [ ] 5. Nodos 10-11 (envío de respuesta a WhatsApp, guardado en `conversations`) — **Daniel**, sin cambios respecto al diseño original
 - [ ] 6. Probar de punta a punta con el ejemplo del "artículo A" (sección 10 de `06`), incluyendo el turno extra de confirmación
 
@@ -115,9 +117,9 @@ Lo que ya está listo (servidor, dominio, stack, base de datos completa, Twilio 
 - [ ] ~~Nodos 5-9 del flujo (Switch de intención, queries a Silver, cálculo de métricas en Gold, prompt final a Claude)~~ — **Sergio** (diseñó el modelo de datos, conoce mejor las fórmulas por vertical). **Resuelto el 2026-08-04**: el punto abierto sobre las 3 categorías fijas de intent se resolvió reemplazando el Switch por el servicio de razonamiento contra el catálogo real (ver Paso 8 arriba y `06-arquitectura-tecnica.md` sección 9.1) — ya no aplica agregar categorías nuevas una por una.
 
 **Sem. 3–9 ago — terminar el flujo**
-- [ ] Servicio de razonamiento en Python — reemplaza los antiguos nodos 5-9 (ver Paso 8 arriba) — **Sergio**
+- [ ] Servicio de razonamiento en Python — reemplaza los antiguos nodos 5-9 (ver Paso 8 arriba) — **Daniel** (reasignado 2026-08-06, ver nota abajo)
 - [ ] Nodos 10-11 (envío de respuesta a WhatsApp, guardado en `conversations`) — **Daniel**
-- [ ] Unir todo y probar de punta a punta con datos de prueba (ejemplo "artículo A") — **Daniel + Sergio**
+- [ ] Unir todo y probar de punta a punta con datos de prueba (ejemplo "artículo A") — **Daniel**
 
 **Sem. 10–16 ago — piloto real**
 - [ ] Elegir el caso real (propio o contacto cercano) y validar de punta a punta con datos reales — **Sergio**, con **Daniel** confirmando viabilidad técnica si hace falta (fuente de datos, conector necesario)
@@ -125,6 +127,8 @@ Lo que ya está listo (servidor, dominio, stack, base de datos completa, Twilio 
 **Meta: piloto validado para el 16 de agosto de 2026** — ajustable según cuánto tiempo real le dediquen cada semana; esto es una propuesta de ritmo, no una fecha fija. **Reparto vigente (actualizado 2026-08-03 por Daniel)**: Daniel armó los nodos 1-4 (adelantándose a la asignación original) y se queda con los nodos 10-11; los nodos 5-9 quedan a cargo de Sergio. Reemplaza el reparto propuesto el 2026-07-30 que asignaba nodos 1-3/10-11 a Daniel y 4-9 a Sergio.
 
 **Rediseño del Paso 8 (2026-08-04)**: acordado con Daniel que las 3 categorías fijas de intención no alcanzan — se reemplaza esa parte por un servicio de razonamiento en Python (ver Paso 8 arriba y `06-arquitectura-tecnica.md` sección 9.1), sin cambiar el reparto de personas: sigue siendo Sergio quien construye esa pieza, Daniel sigue con nodos 1-4 y 10-11. No es una arquitectura nueva a gran escala — es la versión chica de las ideas ya anotadas en `docs/10-arquitectura-objetivo-multiagente.md`, hecha ya en vez de esperar a tener más clientes.
+
+**Reasignación del servicio de razonamiento (2026-08-06, decisión de Daniel)**: Daniel toma el servicio de razonamiento completo (pasos 1-3 del Paso 8, incluido poblar `catalogo_formulas`) — ya no es tarea de Sergio. Reemplaza lo indicado en la nota de rediseño de arriba (2026-08-04) sobre quién construye esa pieza. Sergio queda sin frente asignado en el flujo del piloto por ahora — **pendiente avisarle del cambio y coordinar en qué se enfoca** (por ejemplo, Paso 9: elegir y validar el caso real).
 
 ## Nota — cómo trabajar juntos con Claude
 
