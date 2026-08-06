@@ -4,13 +4,10 @@
 -- módulos de capacidad); este archivo es la versión ejecutable.
 --
 -- Estado en la base real del servidor (`nymoflow`, ver BITACORA.md) al
--- 2026-07-30: todo lo de más abajo está aplicado, incluidas las 4 mejoras
--- de Sergio (migradas el 2026-07-30, ver BITACORA.md Etapa 05).
---
--- PENDIENTE DE APLICAR (rediseño del flujo, acordado 2026-08-04/05, ver
--- docs/07-plan-de-trabajo-tecnico.md Paso 8): tenants.limite_costo_mensual,
--- conversations.tipo_tarea, la tabla solicitudes_pendientes, y la tabla
--- catalogo_formulas, marcadas abajo. Todavía no están en el servidor.
+-- 2026-08-06: todo lo de más abajo está aplicado, incluidas las 4 mejoras
+-- de Sergio (migradas el 2026-07-30, ver BITACORA.md Etapa 05) y las
+-- tablas/columnas del rediseño del flujo (migradas el 2026-08-06, ver
+-- BITACORA.md Etapa 08).
 
 -- ============================================================
 -- Bronze — aterrizaje crudo
@@ -38,7 +35,7 @@ CREATE TABLE tenants (
   whatsapp_phone_id TEXT UNIQUE NOT NULL,
   vertical TEXT NOT NULL,        -- 'retail', 'ganaderia', 'servicios', 'contabilidad', 'prestamos'
   business_rules JSONB,          -- umbrales y tono, por cliente
-  limite_costo_mensual NUMERIC,  -- PENDIENTE (2026-08-04): tope de gasto en USD/mes; NULL = sin límite (tenant de prueba). Se compara contra SUM(conversations.costo_estimado) del mes antes de ejecutar una solicitud nueva — ver 06-arquitectura-tecnica.md sección 9.1
+  limite_costo_mensual NUMERIC,  -- tope de gasto en USD/mes; NULL = sin límite (tenant de prueba). Se compara contra SUM(conversations.costo_estimado) del mes antes de ejecutar una solicitud nueva — ver 06-arquitectura-tecnica.md sección 9.1
   created_at TIMESTAMPTZ DEFAULT now()
 );
 
@@ -77,7 +74,7 @@ CREATE TABLE conversations (
   tokens_input INTEGER,
   tokens_output INTEGER,
   costo_estimado NUMERIC,
-  tipo_tarea TEXT,               -- PENDIENTE (2026-08-04): 'programada', 'orden_usuario', 'solicitud_nueva' — ver 06-arquitectura-tecnica.md sección 9.1
+  tipo_tarea TEXT,               -- 'programada', 'orden_usuario', 'solicitud_nueva' — ver 06-arquitectura-tecnica.md sección 9.1
   created_at TIMESTAMPTZ DEFAULT now()
 );
 
@@ -141,7 +138,7 @@ CREATE TABLE tenant_integrations (
   updated_at TIMESTAMPTZ DEFAULT now()
 );
 
--- PENDIENTE (2026-08-04) — parte del rediseño del flujo: cuando el
+-- Parte del rediseño del flujo (2026-08-04): cuando el
 -- servicio de razonamiento (06-arquitectura-tecnica.md sección 9.1) recibe
 -- una "solicitud nueva" (algo que el sistema no sabe hacer todavía), no
 -- ejecuta de una — guarda aquí qué le propuso al cliente y espera que
@@ -153,8 +150,8 @@ CREATE TABLE solicitudes_pendientes (
   tenant_id UUID REFERENCES tenants(id),
   user_phone TEXT NOT NULL,
   mensaje_original TEXT NOT NULL,
-  tipo TEXT NOT NULL,                 -- 'conocida' o 'nueva' — PENDIENTE (2026-08-05): con confirmar-siempre, también se guardan aquí las conocidas en espera de que el cliente confirme, no solo las nuevas
-  nombre_tecnico_catalogo TEXT,       -- PENDIENTE (2026-08-05): si tipo='conocida', qué fila de catalogo_formulas ejecutar al confirmar; NULL si tipo='nueva'
+  tipo TEXT NOT NULL,                 -- 'conocida' o 'nueva' — con confirmar-siempre, también se guardan aquí las conocidas en espera de que el cliente confirme, no solo las nuevas
+  nombre_tecnico_catalogo TEXT,       -- si tipo='conocida', qué fila de catalogo_formulas ejecutar al confirmar; NULL si tipo='nueva'
   propuesta TEXT NOT NULL,            -- resumen mostrado al cliente para confirmar ("Entendí que quieres X, ¿es correcto?")
   costo_estimado NUMERIC,
   status TEXT NOT NULL DEFAULT 'pendiente',  -- 'pendiente', 'confirmada', 'rechazada', 'expirada'
@@ -162,7 +159,7 @@ CREATE TABLE solicitudes_pendientes (
   resolved_at TIMESTAMPTZ
 );
 
--- PENDIENTE (2026-08-05) — catálogo de fórmulas Gold contra el que el
+-- Catálogo de fórmulas Gold contra el que el
 -- servicio de razonamiento clasifica cada mensaje (06-arquitectura-tecnica.md
 -- sección 9.1, paso 1) y de donde saca el texto fijo para confirmar con el
 -- cliente (paso 2) — decidido en debate de arquitectura para que agregar una
