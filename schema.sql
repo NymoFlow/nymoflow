@@ -39,6 +39,11 @@ CREATE TABLE tenants (
   created_at TIMESTAMPTZ DEFAULT now()
 );
 
+-- Necesaria para que el servicio de razonamiento (sección 9.1, paso 3)
+-- pueda buscar una entidad por nombre tolerando tildes ("artículo A" vs
+-- "Articulo A" guardado sin tilde) con unaccent(name) ILIKE unaccent(%s).
+CREATE EXTENSION IF NOT EXISTS unaccent;
+
 CREATE TABLE entities (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   tenant_id UUID REFERENCES tenants(id),
@@ -152,6 +157,7 @@ CREATE TABLE solicitudes_pendientes (
   mensaje_original TEXT NOT NULL,
   tipo TEXT NOT NULL,                 -- 'conocida' o 'nueva' — con confirmar-siempre, también se guardan aquí las conocidas en espera de que el cliente confirme, no solo las nuevas
   nombre_tecnico_catalogo TEXT,       -- si tipo='conocida', qué fila de catalogo_formulas ejecutar al confirmar; NULL si tipo='nueva'
+  entity_name TEXT,                   -- entidad mencionada por el cliente (producto, lote, etc.), tal cual la escribió — necesaria en el paso 3 para buscarla en Silver; NULL si la fórmula no requiere una entidad específica
   propuesta TEXT NOT NULL,            -- resumen mostrado al cliente para confirmar ("Entendí que quieres X, ¿es correcto?")
   costo_estimado NUMERIC,
   status TEXT NOT NULL DEFAULT 'pendiente',  -- 'pendiente', 'confirmada', 'rechazada', 'expirada'

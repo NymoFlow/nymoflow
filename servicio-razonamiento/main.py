@@ -14,14 +14,21 @@ Hecho hasta ahora:
 - Paso 2b: si el cliente confirma o rechaza, marcar solicitudes_pendientes
   y responder. Si la respuesta es ambigua, se le vuelve a preguntar sin
   cambiar el status.
+- Paso 3 (parcial): si confirma una solicitud conocida, ejecutar de verdad —
+  buscar la entidad en Silver si la fórmula la necesita, traer eventos,
+  calcular en Gold (código fijo, no IA) y redactar la respuesta final con
+  Claude. Implementadas por ahora: rotacion_inventario y reporte_ventas —
+  las otras 3 fórmulas del catálogo devuelven un mensaje de "todavía no
+  implementada" en vez de números inventados.
 
-Falta (próximo paso): paso 3, ejecutar la fórmula si el cliente confirma
-(consultar Silver, calcular en Gold, redactar con Claude), y el control de
-gasto por tenant (tenants.limite_costo_mensual).
+Falta (próximo paso): calculadoras Gold para producto_mas_vendido,
+estado_inventario y margen_producto; ejecutar solicitudes "nuevas"
+confirmadas; y el control de gasto por tenant (tenants.limite_costo_mensual).
 """
 
 import json
 import os
+from datetime import date, timedelta
 
 import anthropic
 import psycopg2
@@ -30,6 +37,7 @@ from fastapi import FastAPI
 from pydantic import BaseModel
 
 MODELO_CLASIFICACION = "claude-haiku-4-5"
+MODELO_REDACCION = "claude-sonnet-5"
 
 app = FastAPI(title="NymoFlow — Servicio de razonamiento")
 anthropic_client = anthropic.Anthropic()  # lee ANTHROPIC_API_KEY del entorno
@@ -40,6 +48,7 @@ class MensajeEntrante(BaseModel):
     vertical: str
     user_phone: str
     text: str
+    business_rules: dict | None = None
 
 
 def conectar_db():
@@ -55,7 +64,8 @@ def buscar_solicitud_pendiente(conn, tenant_id: str, user_phone: str) -> dict | 
     with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
         cur.execute(
             """
-            SELECT id, tipo, nombre_tecnico_catalogo, propuesta, costo_estimado, created_at
+            SELECT id, tipo, nombre_tecnico_catalogo, entity_name, mensaje_original,
+                   propuesta, costo_estimado, created_at
             FROM solicitudes_pendientes
             WHERE tenant_id = %s AND user_phone = %s AND status = 'pendiente'
             ORDER BY created_at DESC
@@ -78,6 +88,66 @@ def obtener_formulas_activas(conn, vertical: str) -> list[dict]:
             (vertical,),
         )
         return [dict(row) for row in cur.fetchall()]
+
+
+def buscar_entidad(conn, tenant_id: str, entity_name: str | None) -> dict | None:
+    if not entity_name:
+        return None
+    with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
+        cur.execute(
+            "SELECT id, name, attributes FROM entities "
+            "WHERE tenant_id = %s AND unaccent(name) ILIKE unaccent(%s) LIMIT 1",
+            (tenant_id, f"%{entity_name}%"),
+        )
+        fila = cur.fetchone()
+        return dict(fila) if fila else None
+
+
+def buscar_eventos(conn, entity_id: str, event_type: str, dias: int) -> list[dict]:
+    cutoff = date.today() - timedelta(days=dias)
+    with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
+        cur.execute(
+            "SELECT quantity, amount, event_date FROM events "
+            "WHERE entity_id = %s AND event_type = %s AND event_date >= %s",
+            (entity_id, event_type, cutoff),
+        )
+        return [dict(row) for row in cur.fetchall()]
+
+
+def buscar_eventos_tenant(conn, tenant_id: str, event_type: str, dias: int) -> list[dict]:
+    cutoff = date.today() - timedelta(days=dias)
+    with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
+        cur.execute(
+            "SELECT quantity, amount, event_date FROM events "
+            "WHERE tenant_id = %s AND event_type = %s AND event_date >= %s",
+            (tenant_id, event_type, cutoff),
+        )
+        return [dict(row) for row in cur.fetchall()]
+
+
+def calcular_rotacion_inventario(eventos: list[dict], inventario_actual) -> dict:
+    dias = 90
+    total_vendido = float(sum(e["quantity"] or 0 for e in eventos))
+    rotacion_mensual = total_vendido / (dias / 30)
+    dias_de_inventario = (
+        round(inventario_actual / (total_vendido / dias))
+        if total_vendido and inventario_actual is not None
+        else None
+    )
+    return {
+        "unidades_vendidas_ultimos_90_dias": total_vendido,
+        "rotacion_mensual": round(rotacion_mensual, 2),
+        "inventario_actual": inventario_actual,
+        "dias_de_inventario_restante": dias_de_inventario,
+    }
+
+
+def calcular_reporte_ventas(eventos: list[dict]) -> dict:
+    return {
+        "numero_de_ventas": len(eventos),
+        "unidades_vendidas": float(sum(e["quantity"] or 0 for e in eventos)),
+        "ingresos_totales": float(sum(e["amount"] or 0 for e in eventos)),
+    }
 
 
 def clasificar_mensaje(vertical: str, texto: str, formulas: list[dict]) -> dict:
@@ -176,6 +246,51 @@ def interpretar_confirmacion(texto: str) -> str:
     return json.loads(texto_respuesta)["resultado"]
 
 
+def redactar_respuesta(
+    vertical: str,
+    nombre_tecnico: str,
+    metricas: dict,
+    business_rules: dict | None,
+    pregunta_original: str,
+) -> str:
+    tono = (business_rules or {}).get("tono", "cercano y directo")
+    system = (
+        f"Eres el asistente de negocio de NymoFlow, para un cliente del vertical "
+        f"{vertical}. Tono: {tono}. Ya se calcularon estas métricas reales para "
+        f"responder la fórmula '{nombre_tecnico}' — no las recalcules ni inventes "
+        f"otras: {json.dumps(metricas, ensure_ascii=False)}. Respondé la pregunta "
+        "del cliente usando exactamente estos números, en 2-3 líneas, sin "
+        "tecnicismos ni mencionar nombres de campos."
+    )
+
+    respuesta = anthropic_client.messages.create(
+        model=MODELO_REDACCION,
+        max_tokens=512,
+        system=system,
+        messages=[{"role": "user", "content": pregunta_original}],
+    )
+    return next(b.text for b in respuesta.content if b.type == "text")
+
+
+def ejecutar_formula(conn, pendiente: dict, tenant_id: str, vertical: str, business_rules: dict | None) -> str:
+    nombre_tecnico = pendiente["nombre_tecnico_catalogo"]
+
+    if nombre_tecnico == "rotacion_inventario":
+        entidad = buscar_entidad(conn, tenant_id, pendiente["entity_name"])
+        if not entidad:
+            return f'No encontré ninguna entidad llamada "{pendiente["entity_name"]}" en tu negocio.'
+        eventos = buscar_eventos(conn, entidad["id"], "venta", dias=90)
+        inventario_actual = (entidad["attributes"] or {}).get("inventario_actual")
+        metricas = calcular_rotacion_inventario(eventos, inventario_actual)
+    elif nombre_tecnico == "reporte_ventas":
+        eventos = buscar_eventos_tenant(conn, tenant_id, "venta", dias=30)
+        metricas = calcular_reporte_ventas(eventos)
+    else:
+        return "Esa fórmula todavía no está implementada en el servicio — la agregamos pronto."
+
+    return redactar_respuesta(vertical, nombre_tecnico, metricas, business_rules, pendiente["mensaje_original"])
+
+
 def proponer_y_confirmar(conn, mensaje: MensajeEntrante, clasificacion: dict) -> dict:
     if clasificacion["tipo"] == "conocida":
         propuesta = f"Entendí que quieres {clasificacion['descripcion_canonica']}, ¿confirmo?"
@@ -191,8 +306,8 @@ def proponer_y_confirmar(conn, mensaje: MensajeEntrante, clasificacion: dict) ->
         cur.execute(
             """
             INSERT INTO solicitudes_pendientes
-                (tenant_id, user_phone, mensaje_original, tipo, nombre_tecnico_catalogo, propuesta)
-            VALUES (%s, %s, %s, %s, %s, %s)
+                (tenant_id, user_phone, mensaje_original, tipo, nombre_tecnico_catalogo, entity_name, propuesta)
+            VALUES (%s, %s, %s, %s, %s, %s, %s)
             RETURNING id
             """,
             (
@@ -201,6 +316,7 @@ def proponer_y_confirmar(conn, mensaje: MensajeEntrante, clasificacion: dict) ->
                 mensaje.text,
                 clasificacion["tipo"],
                 clasificacion["nombre_tecnico"],
+                clasificacion["entity_name"],
                 propuesta,
             ),
         )
@@ -210,8 +326,8 @@ def proponer_y_confirmar(conn, mensaje: MensajeEntrante, clasificacion: dict) ->
     return {"paso": "propuesta_enviada", "solicitud_id": str(solicitud_id), "respuesta": propuesta}
 
 
-def resolver_confirmacion(conn, pendiente: dict, texto_respuesta: str) -> dict:
-    resultado = interpretar_confirmacion(texto_respuesta)
+def resolver_confirmacion(conn, pendiente: dict, mensaje: MensajeEntrante) -> dict:
+    resultado = interpretar_confirmacion(mensaje.text)
 
     if resultado == "ambiguo":
         # No se cambia el status — se le vuelve a preguntar.
@@ -223,8 +339,10 @@ def resolver_confirmacion(conn, pendiente: dict, texto_respuesta: str) -> dict:
 
     if resultado == "confirma":
         nuevo_status = "confirmada"
-        # Paso 3 (ejecutar la fórmula) todavía no implementado.
-        respuesta = "¡Listo, confirmado! Ya te aviso con el resultado."
+        if pendiente["tipo"] == "conocida":
+            respuesta = ejecutar_formula(conn, pendiente, mensaje.tenant_id, mensaje.vertical, mensaje.business_rules)
+        else:
+            respuesta = "¡Listo, confirmado! Esto lo resolvemos manualmente por ahora — te contactamos pronto."
     else:
         nuevo_status = "rechazada"
         respuesta = "Entendido, no lo hago. Avisame si necesitas algo más."
@@ -250,7 +368,7 @@ def procesar(mensaje: MensajeEntrante) -> dict:
     try:
         pendiente = buscar_solicitud_pendiente(conn, mensaje.tenant_id, mensaje.user_phone)
         if pendiente:
-            return resolver_confirmacion(conn, pendiente, mensaje.text)
+            return resolver_confirmacion(conn, pendiente, mensaje)
 
         formulas = obtener_formulas_activas(conn, mensaje.vertical)
         clasificacion = clasificar_mensaje(mensaje.vertical, mensaje.text, formulas)
