@@ -5,7 +5,10 @@ Diseño completo: ../docs/06-arquitectura-tecnica.md sección 9.1.
 Hecho hasta ahora:
 - Paso 0: revisar si hay una solicitud pendiente de confirmación para ese
   tenant + número de teléfono. Si la hay, este mensaje se trata como la
-  respuesta del cliente a esa confirmación (paso 2b).
+  respuesta del cliente a esa confirmación (paso 2b). Si quedó abierta más
+  de MINUTOS_EXPIRACION_SOLICITUD, se marca 'expirada' y no cuenta —
+  si no, un mensaje nuevo sin relación se interpretaría como respuesta a
+  una pregunta vieja.
 - Paso 1: si no hay pendiente, clasificar el mensaje contra las fórmulas
   activas de catalogo_formulas del vertical del tenant, con un modelo barato.
 - Paso 2a: guardar la propuesta en solicitudes_pendientes y responder al
@@ -59,6 +62,8 @@ PRECIOS_POR_MILLON = {
     "claude-sonnet-5": {"input": 3.00, "output": 15.00},
 }
 
+MINUTOS_EXPIRACION_SOLICITUD = 30
+
 app = FastAPI(title="NymoFlow — Servicio de razonamiento")
 anthropic_client = anthropic.Anthropic()  # lee ANTHROPIC_API_KEY del entorno
 
@@ -94,7 +99,26 @@ def conectar_db():
     )
 
 
+def expirar_solicitudes_viejas(conn, tenant_id: str, user_phone: str) -> None:
+    with conn.cursor() as cur:
+        cur.execute(
+            """
+            UPDATE solicitudes_pendientes
+            SET status = 'expirada', resolved_at = now()
+            WHERE tenant_id = %s AND user_phone = %s AND status = 'pendiente'
+              AND created_at < now() - (%s || ' minutes')::interval
+            """,
+            (tenant_id, user_phone, MINUTOS_EXPIRACION_SOLICITUD),
+        )
+    conn.commit()
+
+
 def buscar_solicitud_pendiente(conn, tenant_id: str, user_phone: str) -> dict | None:
+    # Antes de buscar, vencer cualquier solicitud que quedó abierta demasiado
+    # tiempo — si no, un mensaje nuevo sin relación con la pregunta vieja se
+    # interpreta como respuesta a esa pregunta en vez de clasificarse de cero.
+    expirar_solicitudes_viejas(conn, tenant_id, user_phone)
+
     with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
         cur.execute(
             """
