@@ -19,13 +19,24 @@ Hecho hasta ahora:
   Gold (código fijo, no IA) y redactar la respuesta final con Claude. Las 5
   fórmulas del catálogo de retail están implementadas: rotacion_inventario,
   reporte_ventas, producto_mas_vendido, estado_inventario, margen_producto.
-  Si algún día se agrega una fórmula nueva a catalogo_formulas sin su
-  calculadora correspondiente en ejecutar_formula, cae en el mensaje
-  honesto de "todavía no implementada" en vez de inventar números.
+  Si una solicitud "nueva" se confirma, no se ejecuta sola (no hay fórmula
+  determinística que aplicar) — queda documentada en solicitudes_pendientes
+  como pendiente de construcción manual, según el diseño (fuera del alcance
+  del piloto automatizar esto).
+- Control de gasto por tenant: antes de ejecutar (conocida o nueva
+  confirmada), revisa tenants.limite_costo_mensual contra el gasto real del
+  mes en conversations.costo_estimado. Si ya se pasó, bloquea y avisa en vez
+  de ejecutar. Si no, ejecuta y agrega un aviso corto a la respuesta cada vez
+  que el consumo del mes cruza un nuevo múltiplo de 20% del límite. El costo
+  de cada interacción se calcula acumulando el uso real (tokens) de todas las
+  llamadas a Claude que hace el servicio en esa interacción, y se devuelve en
+  la respuesta para que el nodo 11 de n8n lo persista en conversations
+  (todavía no existe ese nodo — el control funciona igual desde ya, solo que
+  hoy no hay historial real que sumar).
 
-Falta (próximo paso): ejecutar solicitudes "nuevas" confirmadas (hoy solo
-un placeholder), y el control de gasto por tenant
-(tenants.limite_costo_mensual, bloqueo duro + aviso progresivo).
+Falta: que n8n llame a este servicio (paso 4) y guarde el costo devuelto en
+conversations (nodos 10-11) — recién ahí el control de gasto tiene datos
+reales de meses anteriores contra qué comparar.
 """
 
 import json
@@ -41,6 +52,13 @@ from pydantic import BaseModel
 MODELO_CLASIFICACION = "claude-haiku-4-5"
 MODELO_REDACCION = "claude-sonnet-5"
 
+# USD por millón de tokens — sticker price público, no el intro price
+# temporal, para que el estimado no cambie solo cuando venza una promoción.
+PRECIOS_POR_MILLON = {
+    "claude-haiku-4-5": {"input": 1.00, "output": 5.00},
+    "claude-sonnet-5": {"input": 3.00, "output": 15.00},
+}
+
 app = FastAPI(title="NymoFlow — Servicio de razonamiento")
 anthropic_client = anthropic.Anthropic()  # lee ANTHROPIC_API_KEY del entorno
 
@@ -51,6 +69,20 @@ class MensajeEntrante(BaseModel):
     user_phone: str
     text: str
     business_rules: dict | None = None
+
+
+class AcumuladorCosto:
+    """Suma el costo estimado de todas las llamadas a Claude hechas durante
+    una sola interacción (clasificar + interpretar confirmación + redactar
+    pueden ser hasta 3 llamadas distintas)."""
+
+    def __init__(self) -> None:
+        self.total_usd = 0.0
+
+    def registrar(self, modelo: str, uso) -> None:
+        precios = PRECIOS_POR_MILLON[modelo]
+        self.total_usd += (uso.input_tokens / 1_000_000) * precios["input"]
+        self.total_usd += (uso.output_tokens / 1_000_000) * precios["output"]
 
 
 def conectar_db():
@@ -145,6 +177,25 @@ def buscar_ranking_ventas(conn, tenant_id: str, dias: int, limite: int = 5) -> l
         return [dict(row) for row in cur.fetchall()]
 
 
+def gasto_mensual_tenant(conn, tenant_id: str) -> float:
+    with conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT COALESCE(SUM(costo_estimado), 0) FROM conversations
+            WHERE tenant_id = %s AND created_at >= date_trunc('month', now())
+            """,
+            (tenant_id,),
+        )
+        return float(cur.fetchone()[0])
+
+
+def limite_costo_tenant(conn, tenant_id: str) -> float | None:
+    with conn.cursor() as cur:
+        cur.execute("SELECT limite_costo_mensual FROM tenants WHERE id = %s", (tenant_id,))
+        fila = cur.fetchone()
+        return float(fila[0]) if fila and fila[0] is not None else None
+
+
 def calcular_rotacion_inventario(eventos: list[dict], inventario_actual) -> dict:
     dias = 90
     total_vendido = float(sum(e["quantity"] or 0 for e in eventos))
@@ -204,7 +255,7 @@ def calcular_margen_producto(eventos: list[dict], costo_unitario) -> dict:
     }
 
 
-def clasificar_mensaje(vertical: str, texto: str, formulas: list[dict]) -> dict:
+def clasificar_mensaje(vertical: str, texto: str, formulas: list[dict], costos: AcumuladorCosto) -> dict:
     catalogo_texto = "\n".join(
         f"- {f['nombre_tecnico']}: {f['descripcion_para_clasificar']}" for f in formulas
     )
@@ -251,6 +302,7 @@ def clasificar_mensaje(vertical: str, texto: str, formulas: list[dict]) -> dict:
             }
         },
     )
+    costos.registrar(MODELO_CLASIFICACION, respuesta.usage)
 
     texto_respuesta = next(b.text for b in respuesta.content if b.type == "text")
     resultado = json.loads(texto_respuesta)
@@ -266,7 +318,7 @@ def clasificar_mensaje(vertical: str, texto: str, formulas: list[dict]) -> dict:
     }
 
 
-def interpretar_confirmacion(texto: str) -> str:
+def interpretar_confirmacion(texto: str, costos: AcumuladorCosto) -> str:
     system = (
         "El cliente le está respondiendo a una pregunta de confirmación "
         "(sí/no) de un asistente de negocio. Determiná si su respuesta "
@@ -295,6 +347,7 @@ def interpretar_confirmacion(texto: str) -> str:
             }
         },
     )
+    costos.registrar(MODELO_CLASIFICACION, respuesta.usage)
 
     texto_respuesta = next(b.text for b in respuesta.content if b.type == "text")
     return json.loads(texto_respuesta)["resultado"]
@@ -306,6 +359,7 @@ def redactar_respuesta(
     metricas: dict,
     business_rules: dict | None,
     pregunta_original: str,
+    costos: AcumuladorCosto,
 ) -> str:
     tono = (business_rules or {}).get("tono", "cercano y directo")
     system = (
@@ -323,10 +377,13 @@ def redactar_respuesta(
         system=system,
         messages=[{"role": "user", "content": pregunta_original}],
     )
+    costos.registrar(MODELO_REDACCION, respuesta.usage)
     return next(b.text for b in respuesta.content if b.type == "text")
 
 
-def ejecutar_formula(conn, pendiente: dict, tenant_id: str, vertical: str, business_rules: dict | None) -> str:
+def ejecutar_formula(
+    conn, pendiente: dict, tenant_id: str, vertical: str, business_rules: dict | None, costos: AcumuladorCosto
+) -> str:
     nombre_tecnico = pendiente["nombre_tecnico_catalogo"]
 
     if nombre_tecnico == "rotacion_inventario":
@@ -359,7 +416,7 @@ def ejecutar_formula(conn, pendiente: dict, tenant_id: str, vertical: str, busin
     else:
         return "Esa fórmula todavía no está implementada en el servicio — la agregamos pronto."
 
-    return redactar_respuesta(vertical, nombre_tecnico, metricas, business_rules, pendiente["mensaje_original"])
+    return redactar_respuesta(vertical, nombre_tecnico, metricas, business_rules, pendiente["mensaje_original"], costos)
 
 
 def proponer_y_confirmar(conn, mensaje: MensajeEntrante, clasificacion: dict) -> dict:
@@ -397,8 +454,8 @@ def proponer_y_confirmar(conn, mensaje: MensajeEntrante, clasificacion: dict) ->
     return {"paso": "propuesta_enviada", "solicitud_id": str(solicitud_id), "respuesta": propuesta}
 
 
-def resolver_confirmacion(conn, pendiente: dict, mensaje: MensajeEntrante) -> dict:
-    resultado = interpretar_confirmacion(mensaje.text)
+def resolver_confirmacion(conn, pendiente: dict, mensaje: MensajeEntrante, costos: AcumuladorCosto) -> dict:
+    resultado = interpretar_confirmacion(mensaje.text, costos)
 
     if resultado == "ambiguo":
         # No se cambia el status — se le vuelve a preguntar.
@@ -408,24 +465,73 @@ def resolver_confirmacion(conn, pendiente: dict, mensaje: MensajeEntrante) -> di
             "respuesta": f"No entendí bien tu respuesta. {pendiente['propuesta']}",
         }
 
-    if resultado == "confirma":
-        nuevo_status = "confirmada"
-        if pendiente["tipo"] == "conocida":
-            respuesta = ejecutar_formula(conn, pendiente, mensaje.tenant_id, mensaje.vertical, mensaje.business_rules)
-        else:
-            respuesta = "¡Listo, confirmado! Esto lo resolvemos manualmente por ahora — te contactamos pronto."
+    if resultado == "rechaza":
+        with conn.cursor() as cur:
+            cur.execute(
+                "UPDATE solicitudes_pendientes SET status = 'rechazada', resolved_at = now() WHERE id = %s",
+                (pendiente["id"],),
+            )
+        conn.commit()
+        return {
+            "paso": "rechazada",
+            "solicitud_id": str(pendiente["id"]),
+            "respuesta": "Entendido, no lo hago. Avisame si necesitas algo más.",
+        }
+
+    # resultado == "confirma" — bloqueo duro antes de gastar en la parte cara (ejecutar_formula).
+    limite = limite_costo_tenant(conn, mensaje.tenant_id)
+    gasto_previo = gasto_mensual_tenant(conn, mensaje.tenant_id) if limite is not None else 0.0
+
+    if limite is not None and gasto_previo >= limite:
+        with conn.cursor() as cur:
+            cur.execute(
+                "UPDATE solicitudes_pendientes SET status = 'confirmada', resolved_at = now() WHERE id = %s",
+                (pendiente["id"],),
+            )
+        conn.commit()
+        return {
+            "paso": "bloqueada_por_limite",
+            "solicitud_id": str(pendiente["id"]),
+            "respuesta": (
+                f"Ya usaste tu plan de este mes (${gasto_previo:,.2f} de ${limite:,.2f}). "
+                "Escríbeme si quieres ampliarlo."
+            ),
+        }
+
+    if pendiente["tipo"] == "conocida":
+        respuesta = ejecutar_formula(conn, pendiente, mensaje.tenant_id, mensaje.vertical, mensaje.business_rules, costos)
     else:
-        nuevo_status = "rechazada"
-        respuesta = "Entendido, no lo hago. Avisame si necesitas algo más."
+        # Nueva confirmada: no hay fórmula determinística que ejecutar sola.
+        # Queda documentada acá mismo (ya está en solicitudes_pendientes con
+        # el mensaje original) para que el equipo la revise y la construya
+        # manualmente — a propósito fuera del alcance del piloto automatizar
+        # solicitudes genuinamente nuevas.
+        respuesta = (
+            "¡Listo, confirmado! Esto todavía no lo resuelve el sistema solo — "
+            "lo anoté para que el equipo lo revise directamente contigo. Te "
+            "contactamos pronto."
+        )
+
+    if limite is not None:
+        gasto_actualizado = gasto_previo + costos.total_usd
+        umbral_previo = int((gasto_previo / limite) * 5)  # bandas de 20%: 0,1,2,3,4
+        umbral_nuevo = int(min(gasto_actualizado / limite, 1.0) * 5)
+        if umbral_nuevo > umbral_previo:
+            respuesta += f" (llevas ${gasto_actualizado:,.2f} de ${limite:,.2f} este mes)"
 
     with conn.cursor() as cur:
         cur.execute(
-            "UPDATE solicitudes_pendientes SET status = %s, resolved_at = now() WHERE id = %s",
-            (nuevo_status, pendiente["id"]),
+            "UPDATE solicitudes_pendientes SET status = 'confirmada', resolved_at = now() WHERE id = %s",
+            (pendiente["id"],),
         )
     conn.commit()
 
-    return {"paso": nuevo_status, "solicitud_id": str(pendiente["id"]), "respuesta": respuesta}
+    return {
+        "paso": "confirmada",
+        "solicitud_id": str(pendiente["id"]),
+        "respuesta": respuesta,
+        "costo_estimado": round(costos.total_usd, 6),
+    }
 
 
 @app.get("/health")
@@ -435,14 +541,18 @@ def health() -> dict:
 
 @app.post("/procesar")
 def procesar(mensaje: MensajeEntrante) -> dict:
+    costos = AcumuladorCosto()
     conn = conectar_db()
     try:
         pendiente = buscar_solicitud_pendiente(conn, mensaje.tenant_id, mensaje.user_phone)
         if pendiente:
-            return resolver_confirmacion(conn, pendiente, mensaje)
+            resultado = resolver_confirmacion(conn, pendiente, mensaje, costos)
+        else:
+            formulas = obtener_formulas_activas(conn, mensaje.vertical)
+            clasificacion = clasificar_mensaje(mensaje.vertical, mensaje.text, formulas, costos)
+            resultado = proponer_y_confirmar(conn, mensaje, clasificacion)
 
-        formulas = obtener_formulas_activas(conn, mensaje.vertical)
-        clasificacion = clasificar_mensaje(mensaje.vertical, mensaje.text, formulas)
-        return proponer_y_confirmar(conn, mensaje, clasificacion)
+        resultado.setdefault("costo_estimado", round(costos.total_usd, 6))
+        return resultado
     finally:
         conn.close()
