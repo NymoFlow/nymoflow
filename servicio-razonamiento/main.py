@@ -14,16 +14,18 @@ Hecho hasta ahora:
 - Paso 2b: si el cliente confirma o rechaza, marcar solicitudes_pendientes
   y responder. Si la respuesta es ambigua, se le vuelve a preguntar sin
   cambiar el status.
-- Paso 3 (parcial): si confirma una solicitud conocida, ejecutar de verdad —
-  buscar la entidad en Silver si la fórmula la necesita, traer eventos,
-  calcular en Gold (código fijo, no IA) y redactar la respuesta final con
-  Claude. Implementadas por ahora: rotacion_inventario y reporte_ventas —
-  las otras 3 fórmulas del catálogo devuelven un mensaje de "todavía no
-  implementada" en vez de números inventados.
+- Paso 3: si confirma una solicitud conocida, ejecutar de verdad — buscar la
+  entidad en Silver si la fórmula la necesita, traer eventos, calcular en
+  Gold (código fijo, no IA) y redactar la respuesta final con Claude. Las 5
+  fórmulas del catálogo de retail están implementadas: rotacion_inventario,
+  reporte_ventas, producto_mas_vendido, estado_inventario, margen_producto.
+  Si algún día se agrega una fórmula nueva a catalogo_formulas sin su
+  calculadora correspondiente en ejecutar_formula, cae en el mensaje
+  honesto de "todavía no implementada" en vez de inventar números.
 
-Falta (próximo paso): calculadoras Gold para producto_mas_vendido,
-estado_inventario y margen_producto; ejecutar solicitudes "nuevas"
-confirmadas; y el control de gasto por tenant (tenants.limite_costo_mensual).
+Falta (próximo paso): ejecutar solicitudes "nuevas" confirmadas (hoy solo
+un placeholder), y el control de gasto por tenant
+(tenants.limite_costo_mensual, bloqueo duro + aviso progresivo).
 """
 
 import json
@@ -125,6 +127,24 @@ def buscar_eventos_tenant(conn, tenant_id: str, event_type: str, dias: int) -> l
         return [dict(row) for row in cur.fetchall()]
 
 
+def buscar_ranking_ventas(conn, tenant_id: str, dias: int, limite: int = 5) -> list[dict]:
+    cutoff = date.today() - timedelta(days=dias)
+    with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
+        cur.execute(
+            """
+            SELECT e.name, SUM(ev.quantity) AS unidades_vendidas, SUM(ev.amount) AS ingresos
+            FROM events ev
+            JOIN entities e ON e.id = ev.entity_id
+            WHERE ev.tenant_id = %s AND ev.event_type = 'venta' AND ev.event_date >= %s
+            GROUP BY e.name
+            ORDER BY unidades_vendidas DESC
+            LIMIT %s
+            """,
+            (tenant_id, cutoff, limite),
+        )
+        return [dict(row) for row in cur.fetchall()]
+
+
 def calcular_rotacion_inventario(eventos: list[dict], inventario_actual) -> dict:
     dias = 90
     total_vendido = float(sum(e["quantity"] or 0 for e in eventos))
@@ -147,6 +167,40 @@ def calcular_reporte_ventas(eventos: list[dict]) -> dict:
         "numero_de_ventas": len(eventos),
         "unidades_vendidas": float(sum(e["quantity"] or 0 for e in eventos)),
         "ingresos_totales": float(sum(e["amount"] or 0 for e in eventos)),
+    }
+
+
+def calcular_producto_mas_vendido(ranking: list[dict]) -> dict:
+    return {
+        "ranking": [
+            {
+                "producto": fila["name"],
+                "unidades_vendidas": float(fila["unidades_vendidas"] or 0),
+                "ingresos": float(fila["ingresos"] or 0),
+            }
+            for fila in ranking
+        ]
+    }
+
+
+def calcular_estado_inventario(entidad: dict) -> dict:
+    atributos = entidad["attributes"] or {}
+    return {
+        "producto": entidad["name"],
+        "inventario_actual": atributos.get("inventario_actual"),
+    }
+
+
+def calcular_margen_producto(eventos: list[dict], costo_unitario) -> dict:
+    unidades = float(sum(e["quantity"] or 0 for e in eventos))
+    ingresos = float(sum(e["amount"] or 0 for e in eventos))
+    costo_total = unidades * costo_unitario
+    return {
+        "unidades_vendidas": unidades,
+        "ingresos": ingresos,
+        "costo_unitario": costo_unitario,
+        "costo_total_estimado": costo_total,
+        "margen_estimado": ingresos - costo_total,
     }
 
 
@@ -285,6 +339,23 @@ def ejecutar_formula(conn, pendiente: dict, tenant_id: str, vertical: str, busin
     elif nombre_tecnico == "reporte_ventas":
         eventos = buscar_eventos_tenant(conn, tenant_id, "venta", dias=30)
         metricas = calcular_reporte_ventas(eventos)
+    elif nombre_tecnico == "producto_mas_vendido":
+        ranking = buscar_ranking_ventas(conn, tenant_id, dias=30)
+        metricas = calcular_producto_mas_vendido(ranking)
+    elif nombre_tecnico == "estado_inventario":
+        entidad = buscar_entidad(conn, tenant_id, pendiente["entity_name"])
+        if not entidad:
+            return f'No encontré ninguna entidad llamada "{pendiente["entity_name"]}" en tu negocio.'
+        metricas = calcular_estado_inventario(entidad)
+    elif nombre_tecnico == "margen_producto":
+        entidad = buscar_entidad(conn, tenant_id, pendiente["entity_name"])
+        if not entidad:
+            return f'No encontré ninguna entidad llamada "{pendiente["entity_name"]}" en tu negocio.'
+        costo_unitario = (entidad["attributes"] or {}).get("costo_unitario")
+        if costo_unitario is None:
+            return f'No tengo el costo unitario registrado para "{entidad["name"]}", así que no puedo calcular el margen todavía.'
+        eventos = buscar_eventos(conn, entidad["id"], "venta", dias=90)
+        metricas = calcular_margen_producto(eventos, costo_unitario)
     else:
         return "Esa fórmula todavía no está implementada en el servicio — la agregamos pronto."
 
