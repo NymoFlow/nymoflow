@@ -1,45 +1,35 @@
 """Servicio de razonamiento — reemplaza los antiguos nodos 5-9 del flujo de n8n.
 
-Diseño completo: ../docs/06-arquitectura-tecnica.md sección 9.1.
+Diseño completo: ../docs/06-arquitectura-tecnica.md sección 9.1 (flujo base)
+y ../docs/11-mvp-capacidades-ejecutores.md (modelo final de capacidades,
+2026-08-11).
 
-Hecho hasta ahora:
-- Paso 0: revisar si hay una solicitud pendiente de confirmación para ese
-  tenant + número de teléfono. Si la hay, este mensaje se trata como la
-  respuesta del cliente a esa confirmación (paso 2b). Si quedó abierta más
-  de MINUTOS_EXPIRACION_SOLICITUD, se marca 'expirada' y no cuenta —
-  si no, un mensaje nuevo sin relación se interpretaría como respuesta a
-  una pregunta vieja.
-- Paso 1: si no hay pendiente, clasificar el mensaje contra las fórmulas
-  activas de catalogo_formulas del vertical del tenant, con un modelo barato.
-- Paso 2a: guardar la propuesta en solicitudes_pendientes y responder al
-  cliente pidiendo confirmación — con el término canónico del catálogo si es
-  conocida, o citando la solicitud si es nueva.
-- Paso 2b: si el cliente confirma o rechaza, marcar solicitudes_pendientes
-  y responder. Si la respuesta es ambigua, se le vuelve a preguntar sin
-  cambiar el status.
-- Paso 3: si confirma una solicitud conocida, ejecutar de verdad — buscar la
-  entidad en Silver si la fórmula la necesita, traer eventos, calcular en
-  Gold (código fijo, no IA) y redactar la respuesta final con Claude. Las 5
-  fórmulas del catálogo de retail están implementadas: rotacion_inventario,
-  reporte_ventas, producto_mas_vendido, estado_inventario, margen_producto.
-  Si una solicitud "nueva" se confirma, no se ejecuta sola (no hay fórmula
-  determinística que aplicar) — queda documentada en solicitudes_pendientes
-  como pendiente de construcción manual, según el diseño (fuera del alcance
-  del piloto automatizar esto).
-- Control de gasto por tenant: antes de ejecutar (conocida o nueva
-  confirmada), revisa tenants.limite_costo_mensual contra el gasto real del
-  mes en conversations.costo_estimado. Si ya se pasó, bloquea y avisa en vez
-  de ejecutar. Si no, ejecuta y agrega un aviso corto a la respuesta cada vez
-  que el consumo del mes cruza un nuevo múltiplo de 20% del límite. El costo
-  de cada interacción se calcula acumulando el uso real (tokens) de todas las
-  llamadas a Claude que hace el servicio en esa interacción, y se devuelve en
-  la respuesta para que el nodo 11 de n8n lo persista en conversations
-  (todavía no existe ese nodo — el control funciona igual desde ya, solo que
-  hoy no hay historial real que sumar).
+No existe ningún catálogo de "ejecutores" del que la IA elige. Cada
+capacidad tiene su propio `plan_ejecucion` (JSONB) — una secuencia de pasos
+declarativos compuesta de cero por Sonnet la primera vez que se necesita,
+sin referencia a nada compartido. `motor_ejecucion.py` es el único código
+que sabe interpretar cualquier plan de forma segura contra Postgres real.
+Las 5 capacidades del piloto (retail) están migradas a este modelo (ver
+migraciones/002_capacidades.sql) y deben seguir dando exactamente los
+mismos resultados que antes.
 
-Falta: que n8n llame a este servicio (paso 4) y guarde el costo devuelto en
-conversations (nodos 10-11) — recién ahí el control de gasto tiene datos
-reales de meses anteriores contra qué comparar.
+Pasos, en orden:
+- Paso 0: revisar solicitud pendiente de confirmación (expira a los
+  MINUTOS_EXPIRACION_SOLICITUD minutos).
+- Paso 1: si no hay pendiente, clasificar contra las capacidades del
+  tenant (nunca compartidas por vertical) — extrae capacidad, entidad y
+  parámetros (ej. periodo).
+- Paso 2: confirmar la intención (solo intención, nunca el resultado) y
+  guardar en solicitudes_pendientes.
+- Paso 3 (capacidad conocida, confirma): ejecutar su plan propio vía
+  `motor_ejecucion.ejecutar_plan` y redactar la respuesta con Claude.
+- Paso 4 (solicitud nueva, confirma): `generar_propuesta_capacidad` le pide
+  a Sonnet que diseñe, en una sola llamada, la capacidad completa —
+  objetivo, parámetros y su plan de ejecución propio, pensando en la
+  familia de solicitudes parecidas (principio de amplitud), no solo en la
+  pregunta puntual. El plan se ejecuta de inmediato (no espera aprobación
+  de nadie para responder al cliente) y la capacidad queda guardada
+  (`status='en_observacion'`) para reutilizarse después.
 """
 
 import json
@@ -49,8 +39,11 @@ from datetime import date, timedelta
 import anthropic
 import psycopg2
 import psycopg2.extras
+
 from fastapi import FastAPI
 from pydantic import BaseModel
+
+import motor_ejecucion
 
 MODELO_CLASIFICACION = "claude-haiku-4-5"
 MODELO_REDACCION = "claude-sonnet-5"
@@ -63,6 +56,30 @@ PRECIOS_POR_MILLON = {
 }
 
 MINUTOS_EXPIRACION_SOLICITUD = 30
+
+# Vocabulario de periodo que el clasificador puede extraer. Si en el futuro
+# una capacidad necesita un eje de parámetro distinto (producto, cliente,
+# vendedor, sucursal), este esquema se extiende — el mecanismo (JSONB en
+# capacidades.parametros_schema / solicitudes_pendientes.parametros) ya lo
+# soporta sin migrar nada.
+PERIODOS_VALIDOS = [
+    "mes_actual", "mes_pasado", "trimestre_actual", "trimestre_pasado",
+    "año_actual", "año_pasado",
+]
+
+# Descripción de la gramática de planes que Sonnet puede usar al diseñar una
+# capacidad nueva — no es un catálogo consultable, es la sintaxis fija del
+# lenguaje declarativo que motor_ejecucion.py sabe interpretar (igual que
+# describir las cláusulas de SQL no es "elegir de un menú de 4 SELECTs").
+GRAMATICA_PLAN = """
+Un plan de ejecución es {"pasos": [...]}. Cada paso tiene "id" (nombre único dentro del plan) y "operacion", una de:
+- "agregar": tabla "events" (filtro_event_type, ventana_dias_param/ventana_dias_default, requiere_entidad, agregaciones: [{campo, funcion, como}] con funcion en sum/avg/count/max/min y campo en quantity/amount) o tabla "entities" (requiere_entidad, leer_atributos: [{campo, como}]).
+- "agrupar_rankear": agrupa events por entidad (filtro_event_type, ventana_dias_param/default, metrica:{campo,funcion}, metricas_extra opcional, orden asc/desc, limite).
+- "serie_temporal": bucketiza events por periodo (campo, filtro_event_type, agrupar_por: dia/semana/mes, historial_periodos, proyectar_periodos opcional, metodo_proyeccion: promedio_movil/tendencia_lineal).
+- "diferencia_consecutiva": diferencia en días entre eventos consecutivos de la misma entidad, resumida (filtro_event_type, funcion_resumen: avg/sum/count/max/min) — para preguntas de frecuencia/recurrencia.
+- "combinar": combina resultados de pasos anteriores por id (o id.campo si ese paso devuelve varios valores) con formula en resta/ratio/ratio_escalado/porcentaje/escala/producto, más "constante" opcional. Un paso "combinar" solo puede referenciar ids que ya aparecieron antes en la lista.
+Los campos numéricos de events están limitados a "quantity" y "amount" — cualquier otro dato del negocio vive en entities.attributes y se lee con "agregar" sobre tabla "entities".
+"""
 
 app = FastAPI(title="NymoFlow — Servicio de razonamiento")
 anthropic_client = anthropic.Anthropic()  # lee ANTHROPIC_API_KEY del entorno
@@ -79,7 +96,7 @@ class MensajeEntrante(BaseModel):
 class AcumuladorCosto:
     """Suma el costo estimado de todas las llamadas a Claude hechas durante
     una sola interacción (clasificar + interpretar confirmación + redactar
-    pueden ser hasta 3 llamadas distintas)."""
+    + diseñar una capacidad nueva pueden ser varias llamadas distintas)."""
 
     def __init__(self) -> None:
         self.total_usd = 0.0
@@ -114,16 +131,13 @@ def expirar_solicitudes_viejas(conn, tenant_id: str, user_phone: str) -> None:
 
 
 def buscar_solicitud_pendiente(conn, tenant_id: str, user_phone: str) -> dict | None:
-    # Antes de buscar, vencer cualquier solicitud que quedó abierta demasiado
-    # tiempo — si no, un mensaje nuevo sin relación con la pregunta vieja se
-    # interpreta como respuesta a esa pregunta en vez de clasificarse de cero.
     expirar_solicitudes_viejas(conn, tenant_id, user_phone)
 
     with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
         cur.execute(
             """
-            SELECT id, tipo, nombre_tecnico_catalogo, entity_name, mensaje_original,
-                   propuesta, costo_estimado, created_at
+            SELECT id, tipo, nombre_tecnico_catalogo, capacidad_id, entity_name,
+                   parametros, mensaje_original, propuesta, costo_estimado, created_at
             FROM solicitudes_pendientes
             WHERE tenant_id = %s AND user_phone = %s AND status = 'pendiente'
             ORDER BY created_at DESC
@@ -135,15 +149,45 @@ def buscar_solicitud_pendiente(conn, tenant_id: str, user_phone: str) -> dict | 
         return dict(fila) if fila else None
 
 
-def obtener_formulas_activas(conn, vertical: str) -> list[dict]:
+def obtener_capacidades_activas(conn, tenant_id: str) -> list[dict]:
+    """Capacidades del TENANT, nunca compartidas por vertical (cada negocio
+    construye su propio conocimiento, aunque otro tenant del mismo rubro
+    repita lo mismo). Incluye 'en_observacion' porque esas capacidades ya
+    responden de verdad, solo que quedan marcadas para revisión extra."""
     with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
         cur.execute(
             """
-            SELECT nombre_tecnico, descripcion_para_clasificar, descripcion_canonica
-            FROM catalogo_formulas
-            WHERE vertical = %s AND activo = true
+            SELECT id, nombre_tecnico, descripcion_para_clasificar, descripcion_canonica,
+                   parametros_schema, plan_ejecucion, tipo_ejecucion, rol_minimo, status
+            FROM capacidades
+            WHERE tenant_id = %s AND activo = true AND status IN ('activa', 'en_observacion')
             """,
-            (vertical,),
+            (tenant_id,),
+        )
+        return [dict(row) for row in cur.fetchall()]
+
+
+def obtener_capacidad_por_id(conn, tenant_id: str, capacidad_id) -> dict | None:
+    # Filtra también por tenant_id, no solo por id — defensa en profundidad:
+    # aunque hoy el capacidad_id que llega siempre viene ya acotado por
+    # tenant (de obtener_capacidades_activas), esta función aislada no debe
+    # depender de que el llamador nunca le pase un id ajeno (encontrado por
+    # auditoría 2026-08-11).
+    with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
+        cur.execute(
+            "SELECT id, nombre_tecnico, plan_ejecucion, tipo_ejecucion, rol_minimo "
+            "FROM capacidades WHERE id = %s AND tenant_id = %s",
+            (capacidad_id, tenant_id),
+        )
+        fila = cur.fetchone()
+        return dict(fila) if fila else None
+
+
+def obtener_diccionario_datos(conn, tenant_id: str) -> list[dict]:
+    with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
+        cur.execute(
+            "SELECT entity_type, campo, descripcion FROM tenant_data_dictionary WHERE tenant_id = %s",
+            (tenant_id,),
         )
         return [dict(row) for row in cur.fetchall()]
 
@@ -159,46 +203,6 @@ def buscar_entidad(conn, tenant_id: str, entity_name: str | None) -> dict | None
         )
         fila = cur.fetchone()
         return dict(fila) if fila else None
-
-
-def buscar_eventos(conn, entity_id: str, event_type: str, dias: int) -> list[dict]:
-    cutoff = date.today() - timedelta(days=dias)
-    with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
-        cur.execute(
-            "SELECT quantity, amount, event_date FROM events "
-            "WHERE entity_id = %s AND event_type = %s AND event_date >= %s",
-            (entity_id, event_type, cutoff),
-        )
-        return [dict(row) for row in cur.fetchall()]
-
-
-def buscar_eventos_tenant(conn, tenant_id: str, event_type: str, dias: int) -> list[dict]:
-    cutoff = date.today() - timedelta(days=dias)
-    with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
-        cur.execute(
-            "SELECT quantity, amount, event_date FROM events "
-            "WHERE tenant_id = %s AND event_type = %s AND event_date >= %s",
-            (tenant_id, event_type, cutoff),
-        )
-        return [dict(row) for row in cur.fetchall()]
-
-
-def buscar_ranking_ventas(conn, tenant_id: str, dias: int, limite: int = 5) -> list[dict]:
-    cutoff = date.today() - timedelta(days=dias)
-    with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
-        cur.execute(
-            """
-            SELECT e.name, SUM(ev.quantity) AS unidades_vendidas, SUM(ev.amount) AS ingresos
-            FROM events ev
-            JOIN entities e ON e.id = ev.entity_id
-            WHERE ev.tenant_id = %s AND ev.event_type = 'venta' AND ev.event_date >= %s
-            GROUP BY e.name
-            ORDER BY unidades_vendidas DESC
-            LIMIT %s
-            """,
-            (tenant_id, cutoff, limite),
-        )
-        return [dict(row) for row in cur.fetchall()]
 
 
 def gasto_mensual_tenant(conn, tenant_id: str) -> float:
@@ -220,77 +224,21 @@ def limite_costo_tenant(conn, tenant_id: str) -> float | None:
         return float(fila[0]) if fila and fila[0] is not None else None
 
 
-def calcular_rotacion_inventario(eventos: list[dict], inventario_actual) -> dict:
-    dias = 90
-    total_vendido = float(sum(e["quantity"] or 0 for e in eventos))
-    rotacion_mensual = total_vendido / (dias / 30)
-    dias_de_inventario = (
-        round(inventario_actual / (total_vendido / dias))
-        if total_vendido and inventario_actual is not None
-        else None
-    )
-    return {
-        "unidades_vendidas_ultimos_90_dias": total_vendido,
-        "rotacion_mensual": round(rotacion_mensual, 2),
-        "inventario_actual": inventario_actual,
-        "dias_de_inventario_restante": dias_de_inventario,
-    }
-
-
-def calcular_reporte_ventas(eventos: list[dict]) -> dict:
-    return {
-        "numero_de_ventas": len(eventos),
-        "unidades_vendidas": float(sum(e["quantity"] or 0 for e in eventos)),
-        "ingresos_totales": float(sum(e["amount"] or 0 for e in eventos)),
-    }
-
-
-def calcular_producto_mas_vendido(ranking: list[dict]) -> dict:
-    return {
-        "ranking": [
-            {
-                "producto": fila["name"],
-                "unidades_vendidas": float(fila["unidades_vendidas"] or 0),
-                "ingresos": float(fila["ingresos"] or 0),
-            }
-            for fila in ranking
-        ]
-    }
-
-
-def calcular_estado_inventario(entidad: dict) -> dict:
-    atributos = entidad["attributes"] or {}
-    return {
-        "producto": entidad["name"],
-        "inventario_actual": atributos.get("inventario_actual"),
-    }
-
-
-def calcular_margen_producto(eventos: list[dict], costo_unitario) -> dict:
-    unidades = float(sum(e["quantity"] or 0 for e in eventos))
-    ingresos = float(sum(e["amount"] or 0 for e in eventos))
-    costo_total = unidades * costo_unitario
-    return {
-        "unidades_vendidas": unidades,
-        "ingresos": ingresos,
-        "costo_unitario": costo_unitario,
-        "costo_total_estimado": costo_total,
-        "margen_estimado": ingresos - costo_total,
-    }
-
-
-def clasificar_mensaje(vertical: str, texto: str, formulas: list[dict], costos: AcumuladorCosto) -> dict:
+def clasificar_mensaje(vertical: str, texto: str, capacidades: list[dict], costos: AcumuladorCosto) -> dict:
     catalogo_texto = "\n".join(
-        f"- {f['nombre_tecnico']}: {f['descripcion_para_clasificar']}" for f in formulas
+        f"- {c['nombre_tecnico']}: {c['descripcion_para_clasificar']}" for c in capacidades
     )
 
     system = (
         "Eres el clasificador del servicio de razonamiento de NymoFlow, para "
-        f"un cliente del vertical {vertical}. Estas son las tareas conocidas "
-        f"que el sistema puede resolver:\n{catalogo_texto}\n\n"
+        f"un cliente del vertical {vertical}. Estas son las capacidades "
+        f"conocidas que el sistema puede resolver:\n{catalogo_texto}\n\n"
         "Analiza el mensaje del cliente. Si menciona una entidad específica "
         "(producto, lote, cliente, cuenta), extraé su nombre tal cual la "
-        "escribió el cliente."
+        "escribió el cliente, o null si no menciona ninguna. Si el mensaje "
+        "se refiere a un periodo de tiempo, clasificalo en uno de: "
+        f"{', '.join(PERIODOS_VALIDOS)} — o null si no menciona ninguno "
+        "(en ese caso se usa el periodo por defecto de la capacidad)."
     )
 
     respuesta = anthropic_client.messages.create(
@@ -307,20 +255,26 @@ def clasificar_mensaje(vertical: str, texto: str, formulas: list[dict], costos: 
                         "nombre_tecnico": {
                             "anyOf": [{"type": "string"}, {"type": "null"}],
                             "description": (
-                                "Uno de los nombre_tecnico de la lista de tareas "
+                                "Uno de los nombre_tecnico de la lista de capacidades "
                                 "conocidas, o null si ninguna aplica al mensaje."
                             ),
                         },
                         "entity_name": {
                             "anyOf": [{"type": "string"}, {"type": "null"}],
-                            "description": (
-                                "Nombre de la entidad mencionada en el mensaje "
-                                "(producto, lote, cliente, cuenta), tal cual la "
-                                "escribió el cliente, o null si no menciona ninguna."
-                            ),
+                            "description": "Entidad mencionada, tal cual la escribió el cliente, o null.",
+                        },
+                        "parametros": {
+                            "type": "object",
+                            "properties": {
+                                "periodo": {
+                                    "anyOf": [{"type": "string", "enum": PERIODOS_VALIDOS}, {"type": "null"}],
+                                },
+                            },
+                            "required": ["periodo"],
+                            "additionalProperties": False,
                         },
                     },
-                    "required": ["nombre_tecnico", "entity_name"],
+                    "required": ["nombre_tecnico", "entity_name", "parametros"],
                     "additionalProperties": False,
                 },
             }
@@ -328,17 +282,19 @@ def clasificar_mensaje(vertical: str, texto: str, formulas: list[dict], costos: 
     )
     costos.registrar(MODELO_CLASIFICACION, respuesta.usage)
 
-    texto_respuesta = next(b.text for b in respuesta.content if b.type == "text")
-    resultado = json.loads(texto_respuesta)
+    resultado = json.loads(next(b.text for b in respuesta.content if b.type == "text"))
 
     nombre_tecnico = resultado["nombre_tecnico"]
-    formula = next((f for f in formulas if f["nombre_tecnico"] == nombre_tecnico), None)
+    capacidad = next((c for c in capacidades if c["nombre_tecnico"] == nombre_tecnico), None)
+    parametros = {k: v for k, v in resultado["parametros"].items() if v is not None}
 
     return {
         "nombre_tecnico": nombre_tecnico,
+        "capacidad_id": capacidad["id"] if capacidad else None,
         "entity_name": resultado["entity_name"],
-        "descripcion_canonica": formula["descripcion_canonica"] if formula else None,
-        "tipo": "conocida" if formula else "nueva",
+        "parametros": parametros,
+        "descripcion_canonica": capacidad["descripcion_canonica"] if capacidad else None,
+        "tipo": "conocida" if capacidad else "nueva",
     }
 
 
@@ -389,7 +345,7 @@ def redactar_respuesta(
     system = (
         f"Eres el asistente de negocio de NymoFlow, para un cliente del vertical "
         f"{vertical}. Tono: {tono}. Ya se calcularon estas métricas reales para "
-        f"responder la fórmula '{nombre_tecnico}' — no las recalcules ni inventes "
+        f"responder la capacidad '{nombre_tecnico}' — no las recalcules ni inventes "
         f"otras: {json.dumps(metricas, ensure_ascii=False)}. Respondé la pregunta "
         "del cliente usando exactamente estos números, en 2-3 líneas, sin "
         "tecnicismos ni mencionar nombres de campos."
@@ -405,61 +361,241 @@ def redactar_respuesta(
     return next(b.text for b in respuesta.content if b.type == "text")
 
 
-def ejecutar_formula(
-    conn, pendiente: dict, tenant_id: str, vertical: str, business_rules: dict | None, costos: AcumuladorCosto
+def generar_propuesta_capacidad(conn, tenant_id: str, mensaje_original: str, costos: AcumuladorCosto) -> dict:
+    """Cuando una solicitud es genuinamente nueva y el cliente confirmó,
+    Sonnet diseña la capacidad completa en una sola llamada: objetivo,
+    parámetros, y su propio plan de ejecución — compuesto de cero, sin
+    elegir de ningún catálogo. Por el principio de amplitud, el plan debe
+    pensar en la familia de solicitudes parecidas (dimensiones relevantes
+    disponibles), no solo en la pregunta puntual que lo disparó."""
+    diccionario = obtener_diccionario_datos(conn, tenant_id)
+    datos_disponibles = "\n".join(
+        f"- {d['entity_type']}.{d['campo']}: {d['descripcion'] or '(sin descripción)'}"
+        for d in diccionario
+    ) or "(sin datos documentados todavía para este tenant — sé conservador con lo que asumís que existe)"
+
+    system = (
+        "Eres el diseñador de capacidades del servicio de razonamiento de "
+        "NymoFlow. Un cliente pidió algo que el sistema no sabe resolver "
+        "todavía. Analizá la solicitud y diseñá cómo resolverla — nunca "
+        "escribas código ni SQL, solo el plan declarativo descrito abajo.\n\n"
+        f"Datos disponibles para este tenant:\n{datos_disponibles}\n\n"
+        f"Gramática del plan de ejecución:\n{GRAMATICA_PLAN}\n\n"
+        "Primero explicá en 'plan_calculo' cómo se resolvería esto, paso a "
+        "paso, en lenguaje claro — lo lee un humano, no hace falta que sea "
+        "técnico. Después armá 'plan_ejecucion' con esa misma lógica. "
+        "Principio de amplitud: pensá en la familia de solicitudes "
+        "parecidas, no solo en la pregunta puntual — si el negocio tiene "
+        "dimensiones relevantes disponibles (producto, categoría, tienda), "
+        "el plan debería traerlas, para que variantes futuras de esta misma "
+        "pregunta se respondan sin rediseñar nada."
+    )
+
+    respuesta = anthropic_client.messages.create(
+        model=MODELO_REDACCION,  # Sonnet — es diseño/razonamiento, no clasificación barata
+        max_tokens=1536,
+        system=system,
+        messages=[{"role": "user", "content": mensaje_original}],
+        output_config={
+            "format": {
+                "type": "json_schema",
+                "schema": {
+                    "type": "object",
+                    "properties": {
+                        "objetivo": {"type": "string"},
+                        "intencion_normalizada": {"type": "string"},
+                        "plan_calculo": {"type": "string"},
+                        "parametros_schema": {"type": "object"},
+                        "datos_requeridos": {"type": "object"},
+                        "entidades_involucradas": {"type": "array", "items": {"type": "string"}},
+                        "plan_ejecucion": {"type": "object"},
+                        "resultado_esperado": {"type": "string"},
+                        "riesgos": {"type": "string"},
+                        "validaciones_necesarias": {"type": "string"},
+                        "tipo_ejecucion": {"type": "string", "enum": ["lectura", "accion"]},
+                    },
+                    "required": [
+                        "objetivo", "intencion_normalizada", "plan_calculo",
+                        "parametros_schema", "datos_requeridos", "entidades_involucradas",
+                        "plan_ejecucion", "resultado_esperado", "riesgos",
+                        "validaciones_necesarias", "tipo_ejecucion",
+                    ],
+                    "additionalProperties": False,
+                },
+            }
+        },
+    )
+    costos.registrar(MODELO_REDACCION, respuesta.usage)
+    propuesta = json.loads(next(b.text for b in respuesta.content if b.type == "text"))
+
+    # Nunca se confía ciegamente en que el plan que devolvió el modelo está
+    # bien formado — se valida su estructura (y el encadenamiento entre
+    # pasos) antes de guardarlo. Si no valida, queda sin plan ejecutable
+    # (promover_capacidad lo bloquea) en vez de arriesgar una ejecución con
+    # un plan roto.
+    try:
+        motor_ejecucion.validar_plan_estructura(propuesta["plan_ejecucion"])
+    except motor_ejecucion.PlanInvalido as exc:
+        propuesta["plan_calculo"] += f"\n\n[El plan generado no validó estructuralmente: {exc}]"
+        propuesta["plan_ejecucion"] = None
+
+    return propuesta
+
+
+def guardar_capacidad_propuesta(
+    conn, tenant_id: str, mensaje_original: str | None, propuesta: dict, origen_propuesta: str,
 ) -> str:
-    nombre_tecnico = pendiente["nombre_tecnico_catalogo"]
+    with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
+        cur.execute(
+            """
+            INSERT INTO capacidades_propuestas
+                (tenant_id, mensaje_original, origen_propuesta, objetivo, intencion_normalizada,
+                 plan_calculo, parametros_schema, datos_requeridos, entidades_involucradas,
+                 plan_ejecucion_propuesto, resultado_esperado, riesgos, validaciones_necesarias,
+                 tipo_ejecucion)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+            RETURNING id
+            """,
+            (
+                tenant_id,
+                mensaje_original,
+                origen_propuesta,
+                propuesta["objetivo"],
+                propuesta["intencion_normalizada"],
+                propuesta["plan_calculo"],
+                psycopg2.extras.Json(propuesta.get("parametros_schema") or {}),
+                psycopg2.extras.Json(propuesta.get("datos_requeridos") or {}),
+                psycopg2.extras.Json(propuesta.get("entidades_involucradas") or []),
+                psycopg2.extras.Json(propuesta["plan_ejecucion"]) if propuesta.get("plan_ejecucion") else None,
+                propuesta.get("resultado_esperado"),
+                propuesta.get("riesgos"),
+                propuesta.get("validaciones_necesarias"),
+                propuesta.get("tipo_ejecucion", "lectura"),
+            ),
+        )
+        propuesta_id = cur.fetchone()["id"]
+    conn.commit()
+    return str(propuesta_id)
 
-    if nombre_tecnico == "rotacion_inventario":
-        entidad = buscar_entidad(conn, tenant_id, pendiente["entity_name"])
-        if not entidad:
-            return f'No encontré ninguna entidad llamada "{pendiente["entity_name"]}" en tu negocio.'
-        eventos = buscar_eventos(conn, entidad["id"], "venta", dias=90)
-        inventario_actual = (entidad["attributes"] or {}).get("inventario_actual")
-        metricas = calcular_rotacion_inventario(eventos, inventario_actual)
-    elif nombre_tecnico == "reporte_ventas":
-        eventos = buscar_eventos_tenant(conn, tenant_id, "venta", dias=30)
-        metricas = calcular_reporte_ventas(eventos)
-    elif nombre_tecnico == "producto_mas_vendido":
-        ranking = buscar_ranking_ventas(conn, tenant_id, dias=30)
-        metricas = calcular_producto_mas_vendido(ranking)
-    elif nombre_tecnico == "estado_inventario":
-        entidad = buscar_entidad(conn, tenant_id, pendiente["entity_name"])
-        if not entidad:
-            return f'No encontré ninguna entidad llamada "{pendiente["entity_name"]}" en tu negocio.'
-        metricas = calcular_estado_inventario(entidad)
-    elif nombre_tecnico == "margen_producto":
-        entidad = buscar_entidad(conn, tenant_id, pendiente["entity_name"])
-        if not entidad:
-            return f'No encontré ninguna entidad llamada "{pendiente["entity_name"]}" en tu negocio.'
-        costo_unitario = (entidad["attributes"] or {}).get("costo_unitario")
-        if costo_unitario is None:
-            return f'No tengo el costo unitario registrado para "{entidad["name"]}", así que no puedo calcular el margen todavía.'
-        eventos = buscar_eventos(conn, entidad["id"], "venta", dias=90)
-        metricas = calcular_margen_producto(eventos, costo_unitario)
-    else:
-        return "Esa fórmula todavía no está implementada en el servicio — la agregamos pronto."
 
-    return redactar_respuesta(vertical, nombre_tecnico, metricas, business_rules, pendiente["mensaje_original"], costos)
+def promover_capacidad(conn, propuesta_id: str, revisado_por: str | None = None) -> str:
+    """Única función que convierte una propuesta aprobada en una capacidad
+    activa — la misma para cualquier caso, nunca un INSERT distinto por
+    capacidad. Queda en 'en_observacion', nunca 'activa' directo."""
+    with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
+        cur.execute("SELECT * FROM capacidades_propuestas WHERE id = %s", (propuesta_id,))
+        propuesta = cur.fetchone()
+
+    if not propuesta:
+        raise ValueError(f"propuesta no encontrada: {propuesta_id}")
+    if not propuesta["plan_ejecucion_propuesto"]:
+        raise ValueError(
+            "esta propuesta no tiene un plan de ejecución válido — revisar "
+            "'plan_calculo' para ver qué falló y volver a generarla"
+        )
+
+    with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
+        cur.execute(
+            """
+            INSERT INTO capacidades
+                (tenant_id, vertical, nombre_tecnico, descripcion_para_clasificar, descripcion_canonica,
+                 parametros_schema, datos_requeridos, plan_ejecucion, tipo_ejecucion,
+                 status, origen, activo, riesgos)
+            VALUES (
+                %(tenant_id)s,
+                (SELECT vertical FROM tenants WHERE id = %(tenant_id)s),
+                %(nombre_tecnico)s, %(objetivo)s, %(descripcion_canonica)s,
+                %(parametros_schema)s, %(datos_requeridos)s, %(plan_ejecucion)s,
+                %(tipo_ejecucion)s, 'en_observacion', 'ia_asistida', true, %(riesgos)s
+            )
+            RETURNING id
+            """,
+            {
+                "tenant_id": propuesta["tenant_id"],
+                "nombre_tecnico": propuesta["intencion_normalizada"],
+                "objetivo": propuesta["objetivo"],
+                "descripcion_canonica": propuesta["resultado_esperado"] or propuesta["objetivo"],
+                "parametros_schema": psycopg2.extras.Json(propuesta["parametros_schema"] or {}),
+                "datos_requeridos": psycopg2.extras.Json(propuesta["datos_requeridos"] or {}),
+                "plan_ejecucion": psycopg2.extras.Json(propuesta["plan_ejecucion_propuesto"]),
+                "tipo_ejecucion": propuesta["tipo_ejecucion"],
+                # Limitaciones que Sonnet identificó al diseñar esto (ej. "mide
+                # producto, no cliente") — nunca se le mete al cliente en la
+                # respuesta (redactar_respuesta no tiene ese matiz a propósito),
+                # pero tiene que quedar visible acá para revisión — antes se
+                # generaba y se perdía (encontrado por auditoría 2026-08-11).
+                "riesgos": propuesta.get("riesgos"),
+            },
+        )
+        capacidad_id = cur.fetchone()["id"]
+
+        cur.execute(
+            """
+            UPDATE capacidades_propuestas
+            SET status = 'aprobada', capacidad_id = %s, revisado_por = %s, revisado_at = now()
+            WHERE id = %s
+            """,
+            (capacidad_id, revisado_por, propuesta_id),
+        )
+    conn.commit()
+    return str(capacidad_id)
+
+
+def ejecutar_capacidad(
+    conn, pendiente: dict, tenant_id: str, vertical: str, business_rules: dict | None,
+    costos: AcumuladorCosto, trace: dict,
+) -> str:
+    capacidad = obtener_capacidad_por_id(conn, tenant_id, pendiente["capacidad_id"]) if pendiente.get("capacidad_id") else None
+    if not capacidad or not capacidad.get("plan_ejecucion"):
+        trace["error_ejecucion"] = "capacidad sin plan de ejecución asignado"
+        return "Esa capacidad todavía no está lista para ejecutarse — el equipo la revisa pronto."
+
+    entity_id = None
+    if pendiente.get("entity_name"):
+        entidad = buscar_entidad(conn, tenant_id, pendiente["entity_name"])
+        if not entidad:
+            return f'No encontré ninguna entidad llamada "{pendiente["entity_name"]}" en tu negocio.'
+        entity_id = entidad["id"]
+
+    try:
+        metricas = motor_ejecucion.ejecutar_plan(
+            conn, tenant_id, capacidad["plan_ejecucion"], pendiente.get("parametros"), entity_id=entity_id,
+        )
+    except motor_ejecucion.PlanInvalido as exc:
+        trace["error_ejecucion"] = str(exc)
+        return "No pude calcular esto — hay un problema con cómo está definida esta capacidad. El equipo lo va a revisar."
+
+    # margen_producto: si no hay costo_unitario registrado para la entidad,
+    # el paso 'combinar' correspondiente devuelve None (motor_ejecucion
+    # propaga datos faltantes, nunca calcula con un 0 implícito) — se
+    # responde honesto en vez de redactar con un número inventado.
+    if capacidad["nombre_tecnico"] == "margen_producto" and metricas.get("costo_total_estimado") is None:
+        return 'No tengo el costo unitario registrado para este producto, así que no puedo calcular el margen todavía.'
+
+    trace["datos_utilizados"] = {"plan_ejecucion": capacidad["plan_ejecucion"], "parametros": pendiente.get("parametros")}
+    trace["ejecucion"] = {"metricas": metricas}
+
+    return redactar_respuesta(
+        vertical, capacidad["nombre_tecnico"], metricas, business_rules,
+        pendiente["mensaje_original"], costos,
+    )
 
 
 def proponer_y_confirmar(conn, mensaje: MensajeEntrante, clasificacion: dict) -> dict:
     if clasificacion["tipo"] == "conocida":
         propuesta = f"Entendí que quieres {clasificacion['descripcion_canonica']}, ¿confirmo?"
     else:
-        # TODO: estimar costo real de una solicitud nueva; por ahora sin costo_estimado.
         propuesta = (
-            f'Entendí que quieres: "{mensaje.text}". Esto no es algo que el '
-            "sistema resuelve todavía de forma automática. ¿Confirmas que "
-            "quieres que lo revisemos?"
+            f'Entendí que quieres: "{mensaje.text}". ¿Confirmo para que lo resuelva?'
         )
 
     with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
         cur.execute(
             """
             INSERT INTO solicitudes_pendientes
-                (tenant_id, user_phone, mensaje_original, tipo, nombre_tecnico_catalogo, entity_name, propuesta)
-            VALUES (%s, %s, %s, %s, %s, %s, %s)
+                (tenant_id, user_phone, mensaje_original, tipo, nombre_tecnico_catalogo,
+                 capacidad_id, entity_name, parametros, propuesta)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
             RETURNING id
             """,
             (
@@ -468,7 +604,9 @@ def proponer_y_confirmar(conn, mensaje: MensajeEntrante, clasificacion: dict) ->
                 mensaje.text,
                 clasificacion["tipo"],
                 clasificacion["nombre_tecnico"],
+                clasificacion["capacidad_id"],
                 clasificacion["entity_name"],
+                psycopg2.extras.Json(clasificacion.get("parametros") or {}),
                 propuesta,
             ),
         )
@@ -478,11 +616,10 @@ def proponer_y_confirmar(conn, mensaje: MensajeEntrante, clasificacion: dict) ->
     return {"paso": "propuesta_enviada", "solicitud_id": str(solicitud_id), "respuesta": propuesta}
 
 
-def resolver_confirmacion(conn, pendiente: dict, mensaje: MensajeEntrante, costos: AcumuladorCosto) -> dict:
+def resolver_confirmacion(conn, pendiente: dict, mensaje: MensajeEntrante, costos: AcumuladorCosto, trace: dict) -> dict:
     resultado = interpretar_confirmacion(mensaje.text, costos)
 
     if resultado == "ambiguo":
-        # No se cambia el status — se le vuelve a preguntar.
         return {
             "paso": "confirmacion_ambigua",
             "solicitud_id": str(pendiente["id"]),
@@ -502,7 +639,7 @@ def resolver_confirmacion(conn, pendiente: dict, mensaje: MensajeEntrante, costo
             "respuesta": "Entendido, no lo hago. Avisame si necesitas algo más.",
         }
 
-    # resultado == "confirma" — bloqueo duro antes de gastar en la parte cara (ejecutar_formula).
+    # resultado == "confirma" — bloqueo duro antes de gastar en la parte cara.
     limite = limite_costo_tenant(conn, mensaje.tenant_id)
     gasto_previo = gasto_mensual_tenant(conn, mensaje.tenant_id) if limite is not None else 0.0
 
@@ -523,18 +660,51 @@ def resolver_confirmacion(conn, pendiente: dict, mensaje: MensajeEntrante, costo
         }
 
     if pendiente["tipo"] == "conocida":
-        respuesta = ejecutar_formula(conn, pendiente, mensaje.tenant_id, mensaje.vertical, mensaje.business_rules, costos)
-    else:
-        # Nueva confirmada: no hay fórmula determinística que ejecutar sola.
-        # Queda documentada acá mismo (ya está en solicitudes_pendientes con
-        # el mensaje original) para que el equipo la revise y la construya
-        # manualmente — a propósito fuera del alcance del piloto automatizar
-        # solicitudes genuinamente nuevas.
-        respuesta = (
-            "¡Listo, confirmado! Esto todavía no lo resuelve el sistema solo — "
-            "lo anoté para que el equipo lo revise directamente contigo. Te "
-            "contactamos pronto."
+        respuesta = ejecutar_capacidad(
+            conn, pendiente, mensaje.tenant_id, mensaje.vertical, mensaje.business_rules, costos, trace,
         )
+    else:
+        # Nueva confirmada: Sonnet diseña la capacidad completa (objetivo +
+        # plan de ejecución propio) y se ejecuta de inmediato — no espera
+        # aprobación de nadie para responder al cliente. La capacidad queda
+        # guardada 'en_observacion' para reutilizarse después.
+        propuesta = generar_propuesta_capacidad(conn, mensaje.tenant_id, pendiente["mensaje_original"], costos)
+        propuesta_id = guardar_capacidad_propuesta(
+            conn, mensaje.tenant_id, pendiente["mensaje_original"], propuesta, origen_propuesta="solicitud_cliente",
+        )
+        trace["conocimiento_generado"] = {
+            "tipo": "capacidad_propuesta",
+            "propuesta_id": propuesta_id,
+            "riesgos": propuesta.get("riesgos"),
+        }
+
+        if propuesta["plan_ejecucion"] is None:
+            respuesta = (
+                "Esto todavía no lo puedo resolver solo — lo anoté para que "
+                "el equipo lo revise directamente contigo."
+            )
+        else:
+            capacidad_id = promover_capacidad(conn, propuesta_id)
+            trace["conocimiento_generado"]["capacidad_id"] = capacidad_id
+            try:
+                entity_id = None
+                if propuesta.get("entidades_involucradas"):
+                    entidad = buscar_entidad(conn, mensaje.tenant_id, propuesta["entidades_involucradas"][0])
+                    entity_id = entidad["id"] if entidad else None
+                metricas = motor_ejecucion.ejecutar_plan(
+                    conn, mensaje.tenant_id, propuesta["plan_ejecucion"], {}, entity_id=entity_id,
+                )
+                trace["ejecucion"] = {"metricas": metricas}
+                respuesta = redactar_respuesta(
+                    mensaje.vertical, propuesta["intencion_normalizada"], metricas,
+                    mensaje.business_rules, pendiente["mensaje_original"], costos,
+                )
+            except motor_ejecucion.PlanInvalido as exc:
+                trace["error_ejecucion"] = str(exc)
+                respuesta = (
+                    "Diseñé cómo resolver esto pero hubo un problema al ejecutarlo — "
+                    "el equipo lo va a revisar antes de que vuelva a funcionar."
+                )
 
     if limite is not None:
         gasto_actualizado = gasto_previo + costos.total_usd
@@ -567,16 +737,30 @@ def health() -> dict:
 def procesar(mensaje: MensajeEntrante) -> dict:
     costos = AcumuladorCosto()
     conn = conectar_db()
+    trace: dict = {}
     try:
         pendiente = buscar_solicitud_pendiente(conn, mensaje.tenant_id, mensaje.user_phone)
         if pendiente:
-            resultado = resolver_confirmacion(conn, pendiente, mensaje, costos)
+            trace["interpretacion"] = {
+                "tipo": "respuesta_a_confirmacion",
+                "solicitud_pendiente_id": str(pendiente["id"]),
+            }
+            resultado = resolver_confirmacion(conn, pendiente, mensaje, costos, trace)
         else:
-            formulas = obtener_formulas_activas(conn, mensaje.vertical)
-            clasificacion = clasificar_mensaje(mensaje.vertical, mensaje.text, formulas, costos)
+            capacidades = obtener_capacidades_activas(conn, mensaje.tenant_id)
+            clasificacion = clasificar_mensaje(mensaje.vertical, mensaje.text, capacidades, costos)
+            trace["interpretacion"] = {
+                "tipo_solicitud": "consulta" if clasificacion["tipo"] == "conocida" else "solicitud_nueva",
+                "intencion": clasificacion["nombre_tecnico"],
+                "capacidad_candidata": clasificacion["nombre_tecnico"],
+                "capacidad_id": str(clasificacion["capacidad_id"]) if clasificacion["capacidad_id"] else None,
+                "parametros_extraidos": clasificacion["parametros"],
+                "entidades_extraidas": [clasificacion["entity_name"]] if clasificacion["entity_name"] else [],
+            }
             resultado = proponer_y_confirmar(conn, mensaje, clasificacion)
 
         resultado.setdefault("costo_estimado", round(costos.total_usd, 6))
+        resultado["trace"] = trace
         return resultado
     finally:
         conn.close()

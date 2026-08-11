@@ -33,7 +33,7 @@ CREATE TABLE tenants (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   name TEXT NOT NULL,
   whatsapp_phone_id TEXT UNIQUE NOT NULL,
-  vertical TEXT NOT NULL,        -- 'retail', 'ganaderia', 'servicios', 'contabilidad', 'prestamos'
+  vertical TEXT NOT NULL,        -- 'retail', 'ganaderia', 'servicios', 'logistica', 'contabilidad', 'prestamos'
   business_rules JSONB,          -- umbrales y tono, por cliente
   limite_costo_mensual NUMERIC,  -- tope de gasto en USD/mes; NULL = sin límite (tenant de prueba). Se compara contra SUM(conversations.costo_estimado) del mes antes de ejecutar una solicitud nueva — ver 06-arquitectura-tecnica.md sección 9.1
   created_at TIMESTAMPTZ DEFAULT now()
@@ -174,7 +174,7 @@ CREATE TABLE solicitudes_pendientes (
 -- (vertical, nombre_tecnico) es único.
 CREATE TABLE catalogo_formulas (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-  vertical TEXT NOT NULL,             -- mismo dominio que tenants.vertical: 'retail', 'ganaderia', 'servicios', 'contabilidad', 'prestamos'
+  vertical TEXT NOT NULL,             -- mismo dominio que tenants.vertical: 'retail', 'ganaderia', 'servicios', 'logistica', 'contabilidad', 'prestamos'
   nombre_tecnico TEXT NOT NULL,       -- id interno usado por el servicio, ej. 'reporte_ventas', 'rotacion_inventario'
   descripcion_para_clasificar TEXT NOT NULL,  -- lo que ve el modelo barato al decidir cuál fórmula aplica al mensaje del cliente
   descripcion_canonica TEXT NOT NULL, -- texto fijo con el que se confirma al cliente ("Entendí que quieres {descripcion_canonica}, ¿confirmo?"), no se genera con modelo

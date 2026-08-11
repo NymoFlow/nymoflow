@@ -1,0 +1,65 @@
+# Para Daniel — qué cambió, por qué, y qué sigue
+
+> Versión actualizada (2026-08-11, tarde). Escrito para que puedas decidir sin tener que leer toda la sesión de diseño — si en algún punto falta contexto, preguntame directamente, es mejor eso que asumir.
+
+## En una frase
+
+El piloto deja de depender de que nosotros programemos cada fórmula nueva a mano. El sistema va a poder construir sus propias capacidades a partir de lo que los clientes le pidan — con un motor de ejecución seguro por debajo, que nunca ejecuta código libre. Eso cambia bastante lo que hay *dentro* del servicio de razonamiento, pero **no cambia nada de lo que ya construiste en n8n**.
+
+## Por qué este cambio (el motivo, no solo el qué)
+
+Con las 5 fórmulas fijas, cada capacidad nueva significaba que alguien de nosotros dos programara una función y la desplegara. Eso no escala — si mañana tenemos 20 clientes en 4 rubros distintos, no podemos ser el cuello de botella de cada pregunta nueva que se les ocurra. La idea es que el sistema mismo diseñe cómo resolver una pregunta nueva (qué datos usar, cómo calcular), la ejecute, y la guarde para reutilizarla — sin que eso signifique dejarle al modelo escribir y correr código sin control. La forma de resolver esa tensión (creatividad total para diseñar, pero ejecución siempre sobre un motor fijo y revisado) es el corazón de todo el rediseño.
+
+## Qué NO cambia (tu trabajo se queda intacto)
+
+- Nodos 1-4 (webhook, extracción, búsqueda de tenant, llamada al servicio) — **sin cambios**.
+- Nodos 10-11 (respuesta a WhatsApp, guardado en `conversations`) — **sin cambios**.
+- El endpoint `POST /procesar` sigue recibiendo y devolviendo lo mismo — el nodo 4 no necesita reconfigurarse.
+
+## Qué sí cambia (dentro del servicio de razonamiento, Python)
+
+1. **Las 5 capacidades actuales** dejan de ser funciones Python fijas — pasan a ser filas en una tabla `capacidades`, cada una con su propio "plan de ejecución" en JSON. El cálculo es idéntico al de hoy — verificado contra los números documentados en `BITACORA.md` (2026-08-06).
+2. **Solicitudes nuevas** ya no terminan en "el equipo lo revisa manualmente" — el sistema diseña la capacidad completa y la ejecuta en el momento, sin esperar aprobación de nadie. Queda guardada para la próxima vez que alguien pregunte algo parecido.
+3. **Cada capacidad es del tenant que la originó** — no se comparte entre clientes del mismo rubro, aunque hagan la misma pregunta. Cada negocio construye su propio conocimiento (evita que una capacidad afinada para un cliente le quede mal calzada a otro que define las cosas distinto).
+4. **Fecha del piloto**: se mueve de 2026-08-16 a ~2026-09-11.
+
+## Qué ya está hecho — con honestidad sobre qué falta
+
+**Construido y probado (localmente, sin tocar el servidor):**
+- `motor_ejecucion.py`, `main.py`, `admin_cli.py`, migración de base de datos — 16 pruebas automatizadas pasando.
+- Una auditoría con dos agentes de IA (uno simulando el sistema, otro revisando esa simulación línea por línea contra el código real) encontró **3 problemas reales** antes de dar esto por bueno — el más serio: un plan de ejecución incompleto podía hacer que el sistema se cayera sin responderle al cliente. Los tres ya están corregidos y con pruebas que cubren específicamente esos casos.
+- Datos sintéticos + nombres para 4 tenants de laboratorio (`laboratorio-tenants/`), un script que simula días nuevos llegando, y un conector que lee esos archivos y los normaliza al modelo de datos (probado que la normalización funciona bien, incluso con un formato de fecha distinto en uno de los tenants).
+
+**Diseñado pero todavía sin construir** (para que no sea sorpresa más adelante):
+- Asesoría proactiva del admin (pedirle al sistema que sugiera capacidades antes de que un cliente las pida).
+- Una acción de escritura real (hoy todo es solo lectura/consulta).
+- Botones interactivos de WhatsApp — hoy el sí/no se interpreta como texto libre, funciona pero no es la UI final.
+- Pruebas automáticas de precisión (golden set) y de aislamiento entre tenants.
+- Nada de esto se ha probado contra Postgres real — todas las pruebas hasta ahora corrieron con una base de datos falsa, local.
+
+**Nada de esto se ha aplicado al servidor real ni se ha subido al repo compartido todavía** — eso espera tu confirmación.
+
+## Decisiones que necesito de ti
+
+1. **¿Estás de acuerdo con mover la fecha al 11 de septiembre?**
+2. **Acceso al servidor**: cuando llegue el momento de aplicar esto a la base real, se necesita SSH — o lo aplicas tú, o me ayudas a resolver mi acceso propio primero.
+3. Si querés el detalle técnico completo antes de decidir: `docs/11-mvp-capacidades-ejecutores.md` (arquitectura), `docs/12-flujos-tecnicos-detallados.md` (flujo con nodos y funciones reales), `docs/13-plan-de-trabajo-mvp.md` (plan de trabajo con fechas, alcance y pruebas por fase).
+4. **Cuando llegue el momento de aplicar esto al servidor real** (Fase 3-4), la parte de ejecutarlo y probarlo ahí queda para vos — está escrita paso a paso, con los comandos exactos y qué verificar después de cada uno (para poder parar si algo no da lo esperado, en vez de seguir a ciegas), en `docs/15-runbook-servidor-daniel.md`.
+
+## Calendario propuesto (de `docs/13`)
+
+| Semana | Fechas | Qué cubre |
+|---|---|---|
+| 1 | 11-17 ago | Vos al tanto + código local + validar en base de prueba |
+| 2 | 18-24 ago | Aplicar al servidor real + probar "solicitud nueva" real — **checkpoint acá**: si no funciona de punta a punta, se decide ahí qué recortar |
+| 3 | 25-31 ago | Cargar los 5 tenants (real + 4 de laboratorio) |
+| 4 | 1-7 sept | Simulación diaria, pruebas automáticas, 1 acción, aislamiento |
+| — | 8-11 sept | Ajustes + demo |
+
+## Qué sigue, en orden
+
+1. Que confirmes lo de arriba (idealmente hablando en vivo, no solo leyendo esto — hay mucho detrás de cada decisión que un documento solo no transmite bien).
+2. Validar el código nuevo contra una base de datos de prueba (no la real).
+3. Aplicar a la base real, con respaldo.
+4. Probar en producción real el ciclo completo de una solicitud nueva.
+5. Cargar los tenants de laboratorio y armar las pruebas pendientes.

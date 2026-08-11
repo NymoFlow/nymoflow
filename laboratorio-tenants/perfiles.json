@@ -1,0 +1,22 @@
+{
+  "tenant_002": {
+    "nombre": "Minimercado La Colonial",
+    "vertical": "retail",
+    "descripcion": "Retail de barrio, mismo rubro que el tenant real pero con otro esquema de columnas (Excel en español, SKU propio)."
+  },
+  "tenant_003": {
+    "nombre": "Transportes El Dorado",
+    "vertical": "logistica",
+    "descripcion": "Logística/repuestos — pedidos con prioridad, necesario para probar la acción controlada (Fase 6)."
+  },
+  "tenant_004": {
+    "nombre": "Spa & Estética Bella Vida",
+    "vertical": "servicios",
+    "descripcion": "Servicios, sin inventario — para probar que el sistema no asume productos físicos en todos lados."
+  },
+  "tenant_005": {
+    "nombre": "Comercializadora San José",
+    "vertical": "retail",
+    "descripcion": "Export de ERP viejo y desordenado — columnas crudas, fechas en otro formato, para probar normalización pesada."
+  }
+}
