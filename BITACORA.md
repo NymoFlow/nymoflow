@@ -148,7 +148,7 @@ Aplicadas en `nymoflow` (servidor), en una sola transacción, verificado antes q
 - **Postgres - nymoflow (negocio)**: host `postgres`, base `nymoflow`, usuario `n8n_flow` — conexión probada exitosamente
 - **Anthropic API Key**: tipo HTTP Header Auth, header `x-api-key` con la API key de Anthropic. Nota para cuando se arme el nodo HTTP Request que llama a Claude: faltan agregar ahí (no en la credencial) los headers `anthropic-version: 2023-06-01` y `content-type: application/json`
 
-## Etapa 08 · Primer flujo (piloto) — en progreso (2026-08-03)
+## Etapa 08 · Primer flujo (piloto) — ✅ COMPLETA (2026-08-06)
 Armando el workflow `Piloto - Asesor WhatsApp` en n8n, nodo por nodo (ver los 11 nodos del diseño en `06-arquitectura-tecnica.md` sección 9):
 - **Nodo 1 (Webhook)**: ver Etapa 06 — ya conectado y publicado
 - **Nodo 2 (Code, "Extraer mensaje")**: extrae `from`/`text` del payload de Twilio. Probado con mensaje real: `{ from: "573208405708", text: "Hola, esto es segunda prueba de conexion con n8n" }`. Código:
@@ -218,8 +218,10 @@ Armando el workflow `Piloto - Asesor WhatsApp` en n8n, nodo por nodo (ver los 11
 
 ## Etapa 09 · Validación real — no iniciada
 
-## Reparto de trabajo (actualizado 2026-08-03)
-El 2026-07-31 Daniel había confirmado que cubría hasta el Paso 6-7 y dejaba todo el Paso 8 en adelante (flujo completo de 11 nodos) a cargo de Sergio. En la práctica, para el 2026-08-03 Daniel ya había avanzado por su cuenta los nodos 1-4 del flujo (webhook, extracción del payload, búsqueda de tenant, clasificación de intención con Claude) y se reservó los nodos 10-11 (respuesta a WhatsApp, guardado en `conversations`). Reparto vigente: nodos 1-4 y 10-11 — Daniel; nodos 5-9 (Switch de intención, queries a Silver, métricas en Gold, prompt final) — Sergio. Ver `docs/07-plan-de-trabajo-tecnico.md` actualizado.
+## Reparto de trabajo (actualizado 2026-08-06)
+El 2026-07-31 Daniel había confirmado que cubría hasta el Paso 6-7 y dejaba todo el Paso 8 en adelante a cargo de Sergio. Para el 2026-08-03 Daniel ya había avanzado nodos 1-4 y se reservó los nodos 10-11. El 2026-08-04 se rediseñó el Paso 8 (las 3 categorías fijas de intención se reemplazan por el servicio de razonamiento en Python — ver `docs/06-arquitectura-tecnica.md` sección 9.1) sin cambiar quién hacía qué: Sergio seguía a cargo de construir ese servicio.
+
+**El 2026-08-06 eso cambió**: Daniel tomó el servicio de razonamiento completo él mismo (catálogo de fórmulas, clasificación, confirmación, control de gasto, las 5 fórmulas de retail) y lo terminó, además de nodos 1-4 y 10-11 — todo el Paso 8. Sergio no construyó nada de esa pieza. Esto quedó registrado en `docs/07-plan-de-trabajo-tecnico.md` con la nota "pendiente avisarle a Sergio del cambio" — **verificado en sesión que Sergio ya lo sabe** (revisado con él el código completo de `servicio-razonamiento/main.py`), pero la conversación directa con Daniel sobre por qué se dio el cambio y qué hace Sergio de aquí en adelante sigue sin darse. Frente abierto: Etapa 09 (validación real) no tiene quién la esté trabajando activamente.
 
 ---
 
@@ -228,4 +230,6 @@ El 2026-07-31 Daniel había confirmado que cubría hasta el Paso 6-7 y dejaba to
 - Si en algún momento se pega una credencial real en el chat con Claude, tratarla como comprometida y rotarla, aunque ya no se use activamente.
 
 ## Próximos pasos sugeridos
-Seguir con Etapa 05 (schema de base de datos) — pendiente de decidir con el usuario en la próxima sesión. También quedan pendientes sueltos: backup de secretos en Vaultwarden/Bitwarden, rotar contraseña root de Contabo, llave SSH de Sergio.
+1. **Sergio y Daniel**: hablar directamente sobre la reasignación del 2026-08-06 (ver "Reparto de trabajo" arriba) — Sergio se quedó sin frente asignado en el piloto, hay que decidir en qué se enfoca.
+2. **Etapa 09 — Validación real**: elegir un caso propio o de un contacto cercano y correr el flujo completo con datos reales, antes de ofrecerlo a un cliente pago. Candidato natural para Sergio una vez resuelto el punto 1.
+3. Pendientes sueltos de antes, todavía sin cerrar: llave SSH propia de Sergio, confirmar 2FA en el Gmail del proyecto.
