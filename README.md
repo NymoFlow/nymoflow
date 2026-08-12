@@ -67,6 +67,12 @@ Este README es el único índice de documentación estratégica — no hay otro 
 - [docs/08-casos-de-uso.md](./docs/08-casos-de-uso.md) — librería de casos reales mapeados contra la arquitectura
 - [docs/09-casos-de-uso-en-produccion.md](./docs/09-casos-de-uso-en-produccion.md) — casos de uso ya corriendo o en piloto, con puntos de IA identificados
 - [docs/10-arquitectura-objetivo-multiagente.md](./docs/10-arquitectura-objetivo-multiagente.md) — visión a 5 años: qué es NymoFlow, principios del producto, arquitectura objetivo (dispatcher + agentes de dominio, memoria, planeación, consumo), huecos de documentación — no bloquea el piloto, ver relación con `07` al final del documento
+- [docs/11-mvp-capacidades-ejecutores.md](./docs/11-mvp-capacidades-ejecutores.md) — arquitectura final del MVP: capacidades con plan de ejecución propio (sin catálogo de ejecutores), GAP analysis, modelo de conocimiento del tenant
+- [docs/12-flujos-tecnicos-detallados.md](./docs/12-flujos-tecnicos-detallados.md) — los 7 escenarios del piloto nodo por nodo, función por función, con estado honesto de qué está probado y qué no
+- [docs/13-plan-de-trabajo-mvp.md](./docs/13-plan-de-trabajo-mvp.md) — plan de trabajo por fases hacia el piloto (~2026-09-11)
+- [docs/14-para-daniel.md](./docs/14-para-daniel.md) — resumen del rediseño de capacidades para decisión de Daniel
+- [docs/15-runbook-servidor-daniel.md](./docs/15-runbook-servidor-daniel.md) — pasos literales para aplicar el rediseño al servidor real
+- [docs/16-revision-arquitectura-mvp.md](./docs/16-revision-arquitectura-mvp.md) — auditoría: arquitectura definida vs. lo construido y probado — matriz de cumplimiento, GAP analysis, plan de 4 semanas
 - [schema.sql](./schema.sql) — schema Postgres ejecutable, debe mantenerse igual a la sección 3 de `06-arquitectura-tecnica.md`
 - [BITACORA.md](./BITACORA.md) — log real de lo ejecutado en el servidor, sesión por sesión, con lo que sí quedó corriendo y lo que sigue pendiente
 
