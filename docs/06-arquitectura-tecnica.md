@@ -429,6 +429,8 @@ Para validar rápido antes de invertir en VPS propio: n8n Cloud + sandbox de Twi
 ## 9. El flujo — módulo Asesor reactivo
 
 > **Rediseño (2026-08-04)**: las 3 categorías fijas de intención (`recomendacion_compra | estado | otro`) no alcanzan — no cubren bien preguntas de tipo reporte/resumen, y cualquier pregunta nueva que no encaje se quedaba sin buena respuesta. Se decidió con Daniel sacar el razonamiento de n8n a un servicio aparte en Python — n8n queda solo para lo que es integración pura (recibir el mensaje, guardar el resultado), no para decidir qué hacer con él. Ver `docs/10-arquitectura-objetivo-multiagente.md` sección 5.8 — esta es la versión chica de esa misma decisión, hecha ya en vez de esperar.
+>
+> **Segundo rediseño (2026-08-11)**: la sección 9.1 de abajo describe el servicio de razonamiento con un `catalogo_formulas` fijo, poblado a mano por un desarrollador — eso también quedó superado. El diseño vigente (capacidades por tenant, cada una con su propio plan de ejecución, generadas por Sonnet sin catálogo ni código nuevo por caso) está en `docs/11-mvp-capacidades-ejecutores.md`, con el flujo técnico completo en `docs/12-flujos-tecnicos-detallados.md` y el plan de trabajo en `docs/13-plan-de-trabajo-mvp.md`. El resto de esta sección (nodos 1-3, 10-11, el esqueleto de integración) sigue vigente tal cual — lo que cambió es todo lo que pasa dentro de la sección 9.1.
 
 n8n hace los pasos de integración; el razonamiento (qué está pidiendo el cliente, qué calcular, qué responder) vive en el servicio de la sección 9.1:
 

@@ -10,13 +10,15 @@
 
 ## Calendario (fechas estimadas, no fijas — el objetivo real es el piloto ~2026-09-11)
 
-| Semana | Fechas | Fases que cubre | Qué debería estar listo al final |
-|---|---|---|---|
-| 1 | 11-17 ago | Fase 0 (Daniel) + Fase 1 (código local) + Fase 2 (validar en dev) | Daniel al tanto; código nuevo probado sin tocar el servidor |
-| 2 | 18-24 ago | Fase 3 (aplicar al servidor real) + Fase 4 (probar "solicitud nueva" con WhatsApp real) | **✅ CHECKPOINT** — ver abajo |
-| 3 | 25-31 ago | Fase 5 (datos sintéticos + ingesta de los 4 tenants de laboratorio) | Los 5 tenants (el real + 4 de laboratorio) con datos cargados |
-| 4 | 1-7 sept | Fase 6 (alimentación diaria simulada, golden set, acción controlada, aislamiento) | Pruebas automatizadas corriendo, al menos 1 acción de escritura probada |
-| — | 8-11 sept | Ajustes finales + demo | Piloto listo para mostrar |
+| Semana | Fechas | Fases que cubre | Quién | Qué debería estar listo al final |
+|---|---|---|---|---|
+| 1 | 11-17 ago | Fase 0 (Daniel) + Fase 1 (código local) + Fase 2 (validar en dev) | Nosotros (local) — Fase 0 es conversación con Daniel, no requiere servidor | Daniel al tanto; código nuevo probado sin tocar el servidor |
+| 2 | 18-24 ago | Fase 3 (aplicar al servidor real) + Fase 4 (probar "solicitud nueva" con WhatsApp real) | **Daniel** (o Sergio si resuelve acceso SSH antes) — es contra el servidor real | **✅ CHECKPOINT** — ver abajo |
+| 3 | 25-31 ago | Fase 5 (datos sintéticos + ingesta de los 4 tenants de laboratorio) | Mixto: el código y los datos ya los armamos nosotros; **cargarlos al servidor real es de Daniel** | Los 5 tenants (el real + 4 de laboratorio) con datos cargados |
+| 4 | 1-7 sept | Fase 6 (alimentación diaria simulada, golden set, acción controlada, aislamiento) | Mixto: el golden set y los scripts los armamos nosotros; **correrlos contra el servidor real es de Daniel** | Pruebas automatizadas corriendo, al menos 1 acción de escritura probada |
+| — | 8-11 sept | Ajustes finales + demo | Daniel + nosotros | Piloto listo para mostrar |
+
+**Regla general de quién hace qué**: todo lo que se puede escribir/probar sin tocar el servidor (código, pruebas con base falsa, datos sintéticos) lo hacemos nosotros, en esta sesión o las que sigan. Todo lo que necesita el servidor real, Postgres real, o WhatsApp real — aplicar la migración, desplegar, correr las pruebas contra datos reales — es de Daniel (`docs/15-runbook-servidor-daniel.md` tiene el paso a paso exacto para esa parte). No es reparto arbitrario: es que hoy solo Daniel tiene acceso SSH al servidor.
 
 **Checkpoint de la semana 2 (fin de Fase 4)**: si para el 24 de agosto el ciclo completo de "solicitud nueva" (crear capacidad → ejecutar → responder → reutilizar la próxima vez) NO funciona de punta a punta contra el servidor real, se para ahí y se decide explícitamente qué recortar de las semanas 3-4 — no se sigue construyendo encima de algo que no se validó con datos reales. Este es el mismo criterio que ya habíamos acordado antes de escribir código.
 
@@ -61,9 +63,13 @@ Además se corrigieron 3 inconsistencias entre esta documentación y el código 
 
 **Lo que la auditoría dejó anotado pero sin resolver todavía** (no bloquea seguir, pero hay que volver a esto): cero pruebas automatizadas para la lógica de `main.py` (clasificación, generación de propuestas, promoción — solo `motor_ejecucion.py` está cubierto), y `capacidades.parametros_schema` no se valida ni se usa en ningún punto del código (el vocabulario real de parámetros lo fija una constante en `main.py`, no esa columna) — es decorativo hoy.
 
+**Total de pruebas automatizadas al 2026-08-11 (dos suites separadas, cada una se corre desde su propia carpeta)**: 16 en `servicio-razonamiento/tests/` (motor de ejecución) + 8 en `laboratorio-tenants/tests/` (normalización y validación de mapeos, agregadas junto con el mapeo automático) = **24 en total**. Ninguna de las dos corrió nunca contra Postgres ni Claude reales — ambas usan datos falsos o funciones puras.
+
 ---
 
 ## Fase 2 — Validar contra una base de desarrollo (todavía no producción)
+
+**Responsable: nosotros (local)** — no necesita a Daniel ni acceso al servidor, solo Docker en la máquina de quien la corra + una `ANTHROPIC_API_KEY` propia.
 
 **Alcance — incluye**: levantar Postgres local, aplicar la migración ahí, probar los 4 escenarios llamando directo al servicio (sin WhatsApp todavía), gastar unas pocas llamadas reales a Claude para confirmar que el diseño de capacidades nuevas funciona con el modelo real (no solo simulado).
 **Alcance — NO incluye**: nada de n8n, nada del servidor Contabo, nada de los 4 tenants de laboratorio (eso es Fase 5).
@@ -78,6 +84,8 @@ Además se corrigieron 3 inconsistencias entre esta documentación y el código 
 ---
 
 ## Fase 3 — Aplicar al servidor real, con respaldo
+
+**Responsable: Daniel** (runbook completo y literal en `docs/15-runbook-servidor-daniel.md`) — o Sergio, si resuelve su propio acceso SSH antes de que llegue este punto.
 
 **Alcance — incluye**: respaldo de la base real, aplicar la migración (schema nuevo), desplegar el código nuevo, verificar que las 5 capacidades del tenant real siguen dando los mismos resultados de siempre.
 **Alcance — NO incluye**: probar la capacidad nueva de "solicitud nueva" con datos reales (eso es Fase 4, un paso después, para no mezclar "¿se rompió algo viejo?" con "¿funciona lo nuevo?" en la misma verificación).
@@ -95,6 +103,8 @@ Además se corrigieron 3 inconsistencias entre esta documentación y el código 
 
 ## Fase 4 — Escenario "solicitud nueva" en producción real
 
+**Responsable: Daniel** (mismo runbook, pasos 5-6) — necesita WhatsApp real contra el tenant real.
+
 **Alcance — incluye**: una pregunta real que hoy no tiene capacidad, por WhatsApp real, contra el tenant real de prueba — de principio a fin, incluida la reutilización la segunda vez.
 **Alcance — NO incluye**: acciones de escritura (Fase 6), ni los tenants de laboratorio (Fase 5) — esto es solo sobre el tenant real, para validar el mecanismo con el mínimo de variables posible.
 
@@ -107,19 +117,32 @@ Además se corrigieron 3 inconsistencias entre esta documentación y el código 
 
 ## Fase 5 — Laboratorio de 5 tenants
 
-**Alcance — incluye**: cargar los 4 tenants sintéticos ya generados (`laboratorio-tenants/`) más el tenant real (5 en total), construir el conector genérico que lee CSV/XLSX y los normaliza, poblar `tenant_data_dictionary` para cada uno.
+**Responsable: mixto** — el código (`generar_datos.py`, `ingesta.py`, `simular_dia.py`) y los datos ya están hechos, nosotros, local. **Cargarlos de verdad al servidor real es de Daniel** (crear las 4 filas de `tenants` de laboratorio, correr `ingesta.py` apuntando a Postgres real).
+
+**Alcance — incluye**: cargar los 4 tenants sintéticos ya generados (`laboratorio-tenants/`) más el tenant real (5 en total), poblar `tenant_data_dictionary` para cada uno.
 **Alcance — NO incluye**: probar capacidades nuevas sobre estos tenants todavía (eso empieza a pasar naturalmente en Fase 6, cuando se prueban golden sets y aislamiento) — Fase 5 es solo "que los datos entren bien".
 
-| Nivel | Qué | Cómo / dónde |
-|---|---|---|
-| **Datos** | Generar datos sintéticos coherentes para `tenant_002`...`tenant_005` (volumen moderado, distintas estructuras/fuentes — ver diseño ya acordado). | Script Python local, archivos CSV/XLSX |
-| **Integraciones** | Construir el conector genérico CSV/XLSX → `raw_ingestions` → `entities`/`events` → `tenant_data_dictionary`. | Nuevo módulo en `servicio-razonamiento/` o script aparte |
-| **Datos** | Cargar los 5 tenants — filas nuevas en `tenants`, no tocan al tenant real. | Servidor (una vez validado en Fase 2-4) |
-| **Prueba** | Confirmar aislamiento básico: cada tenant solo ve sus propios datos/capacidades. | Consultas directas + pruebas automatizadas de aislamiento |
+**Actualización (2026-08-11, adelantado)**: `laboratorio-tenants/ingesta.py` ya soporta dos caminos, no solo el mapeo escrito a mano:
+1. **Mapeo conocido** (`MAPEOS`, los 4 tenants de laboratorio) — sin costo de API, ya verificado con pruebas (`tests/test_ingesta.py`).
+2. **Mapeo automático** (`proponer_mapeo()`) — para un archivo sin mapeo conocido, Sonnet mira las columnas y una muestra de filas y propone uno, con el mismo patrón de "propone, se valida la estructura, nunca se aplica en silencio" que `generar_propuesta_capacidad`. Los campos que vienen de un mapeo automático quedan en `tenant_data_dictionary` con `status='sugerido'` (no `'confirmado'`) hasta que alguien lo revise. Esto es lo que hace que un cliente nuevo no dependa de que un desarrollador le escriba el mapeo a mano — necesario para que esto escale más allá de los 4 tenants de laboratorio.
+
+**Dónde viven los archivos**: se descartó montar un bucket/object storage (S3, MinIO) para el piloto — es infraestructura de más para el volumen actual. Carpeta por tenant en el servidor (`/opt/flow/uploads/<tenant_id>/`), subida manual por ahora (`scp`); un bucket real solo tendría sentido cuando exista un canal automático de verdad (documento por WhatsApp, Drive) que lo alimente solo.
+
+**Pendiente real**: `proponer_mapeo()` nunca se probó contra la API real de Claude (consume crédito, no se corrió en esta sesión) — solo `validar_mapeo_estructura()` (la parte pura) tiene pruebas. Antes de confiar en el mapeo automático con un archivo real, correrlo en la Fase 2.
+
+| Nivel | Qué | Cómo / dónde | Estado |
+|---|---|---|---|
+| **Datos** | Generar datos sintéticos coherentes para `tenant_002`...`tenant_005` (volumen moderado, distintas estructuras/fuentes). | `laboratorio-tenants/generar_datos.py` | ✅ Hecho, corrido y verificado |
+| **Integraciones** | Conector genérico CSV/XLSX → `entities`/`events` → `tenant_data_dictionary`, con mapeo manual o automático (Sonnet). | `laboratorio-tenants/ingesta.py` | ✅ Escrito, 8 pruebas de la parte pura — **sin probar contra Postgres/Claude reales** |
+| **Datos** | **Corregir el modelo de `pedido`**: hoy está mapeado como evento (`tenant_003`), pero la acción controlada de Fase 6 (cambiar prioridad) necesita que sea entidad — ver `docs/11` sección 5.1. | `laboratorio-tenants/ingesta.py`, mapeo de `tenant_003` | ❌ Pendiente — bloquea la acción de Fase 6 si no se resuelve antes |
+| **Datos** | Crear las filas de `tenants` para los 4 de laboratorio y correr `ingesta.py` contra Postgres real. | Servidor — **Daniel** | ⏳ Pendiente (Fase 3-4 primero) |
+| **Prueba** | Confirmar aislamiento básico: cada tenant solo ve sus propios datos/capacidades. | Consultas directas + pruebas automatizadas de aislamiento | ⏳ Pendiente (Fase 6) |
 
 ---
 
 ## Fase 6 — Alimentación diaria, golden set, acción controlada
+
+**Responsable: mixto** — `simular_dia.py` ya está hecho (nosotros, local). Escribir el golden set lo hacemos nosotros; **correrlo contra el servidor real, y construir/probar la acción de escritura, es de Daniel** (necesita Postgres real y, para la acción, decidir primero lo del modelo de `pedido` de arriba).
 
 **Alcance — incluye**: simular varios días de datos nuevos llegando, un conjunto de preguntas con respuesta esperada corriendo como prueba automática, una sola acción de escritura real (cambiar prioridad de un pedido) con permisos, y pruebas explícitas de que un tenant nunca ve datos de otro.
 **Alcance — NO incluye**: cualquier acción sobre un sistema externo real (todo queda dentro de nuestra propia base de datos), y no se construyen más acciones que esa una — es para probar el patrón, no para cubrir todos los casos de uso de acciones.
@@ -127,6 +150,7 @@ Además se corrigieron 3 inconsistencias entre esta documentación y el código 
 | Nivel | Qué | Cómo / dónde |
 |---|---|---|
 | **Flujo** | `simular_dia.py` — comprime N días de evolución de datos en una corrida. | Script local, apunta al servidor de prueba |
+| **Flujo** | Automatizar la cadena `simular_dia.py` → `ingesta.py` corriendo sola cada día (idea de sesión 2026-08-11) — para poder preguntar "qué pasó" y tener una respuesta real, no solo archivos locales creciendo. Necesita una base de datos real a la cual apuntar (mínimo la de desarrollo de la Fase 2) antes de tener sentido armarla. | Job programado (`schedule`), pendiente de configurar cuando exista destino |
 | **Flujo** | Golden set por tenant — mensajes con resultado esperado (intención, parámetros, capacidad), corrido como regresión automatizada. | `pytest`, nuevo archivo |
 | **Flujo** | Al menos una acción controlada (`tipo_ejecucion='accion'`, ej. prioridad de un pedido en `tenant_003`), con verificación de `rol_minimo`. | Nueva capacidad + tabla `pedidos` en `tenant_003` |
 | **Prueba** | Casos de error deliberados: pedir algo ambiguo, intentar confundir tenants, verificar que el sistema no inventa números cuando falta un dato. | Golden set + pruebas manuales dirigidas |

@@ -116,7 +116,7 @@ No pasa por WhatsApp — lo dispara el admin directamente (CLI o comando, pendie
 3. Si tiene permiso, el plan de ejecución de esta capacidad (de tipo escritura, no lectura) hace el `UPDATE` correspondiente (ej. `pedidos.prioridad`) dentro de la propia base `nymoflow`, nunca contra un sistema externo en este MVP.
 4. La ejecución queda registrada en `trace` igual que una lectura — qué se cambió, quién lo pidió, cuándo.
 
-**Estado**: solo diseño — depende de que exista `tenant_003` (logística) con su tabla de `pedidos` (semana 3-4 del backlog).
+**Estado**: solo diseño. **Depende de una decisión sin resolver todavía** (`docs/11` sección 5.1): en `laboratorio-tenants/ingesta.py`, `pedido` está mapeado como EVENTO (algo que pasó), no como ENTIDAD (algo con estado mutable) — un `UPDATE pedidos.prioridad` como el del paso 3 necesita que sea entidad. Corregir el mapeo antes de construir esta acción, no después.
 
 ---
 
@@ -142,4 +142,23 @@ Todo lo de arriba deja rastro en **`conversations.trace`** (JSONB, 1 fila por in
 
 Esto ya está construido (`main.py`, función `procesar()`) y es lo que permite, para el golden set (Fase 6 del plan de trabajo, `docs/13-plan-de-trabajo-mvp.md`), detectar en qué etapa exacta falló algo: si `intencion` no coincide con lo esperado → error de interpretación; si `parametros_extraidos.periodo` no coincide → error de parámetros; si `capacidad_candidata` es distinta de la esperada habiendo una capacidad que sí aplicaba → error de reutilización.
 
-Para el ciclo de capacidad nueva (escenario 4-5), falta agregar al `trace` el momento de "conocimiento creado/modificado" — cuándo se generó una `capacidades_propuestas`, con qué `plan_calculo`, y si se aprobó — para que el golden set también pueda medir la calidad de las propuestas, no solo de la clasificación. Queda anotado como parte de construir `generar_propuesta_capacidad()`.
+Para el ciclo de capacidad nueva (escenario 4), `trace["conocimiento_generado"]` ya está construido (`main.py`, dentro de `resolver_confirmacion`) — guarda `propuesta_id`, `capacidad_id` (si se promovió) y `riesgos`, para que el golden set pueda medir también la calidad de las propuestas, no solo de la clasificación.
+
+---
+
+## 9. Escenario 7 — Ingesta de un archivo nuevo (no es WhatsApp)
+
+*Un admin sube `ventas.xlsx` de un cliente nuevo a `/opt/flow/uploads/<tenant_id>/`.*
+
+Este escenario no pasa por n8n ni por `/procesar` — es un flujo aparte, disparado a mano (por ahora), que construye el conocimiento que los otros 6 escenarios necesitan para funcionar.
+
+1. Admin sube el archivo a la carpeta del tenant en el servidor (`scp`, manual — ver `docs/13` Fase 5).
+2. Corre `python ingesta.py --tenant <carpeta> --tenant-id <uuid>`.
+3. `cargar_tenant()` lista los archivos de la carpeta y, para cada uno, llama a `resolver_mapeo()`:
+   - Si el archivo/tenant ya tiene un mapeo escrito a mano en `MAPEOS` → lo usa directo (`origen='manual'`).
+   - Si no → `proponer_mapeo()`: Sonnet recibe las columnas + una muestra de 5 filas, devuelve un mapeo con la misma gramática (`GRAMATICA_MAPEO`), se valida (`validar_mapeo_estructura`) antes de aceptarlo.
+4. `cargar_archivo()` normaliza cada fila (`normalizar_entidades`/`normalizar_eventos`) e inserta en `entities`/`events` — idempotente para entidades (no duplica si se corre dos veces).
+5. `_actualizar_diccionario()` escribe en `tenant_data_dictionary` — con `status='confirmado'` si el mapeo era manual, `status='sugerido'` si lo propuso Sonnet (queda pendiente de revisión humana, no se trata como verdad definitiva).
+6. A partir de acá, cuando llegue una solicitud nueva por WhatsApp (escenario 4), `generar_propuesta_capacidad()` va a ver estos campos en `tenant_data_dictionary` y los va a usar para diseñar el plan.
+
+**Estado**: escrito (`laboratorio-tenants/ingesta.py`), 8 pruebas sobre la parte pura (normalización, validación de mapeo). **Nunca corrió contra Postgres ni contra la API real de Claude** — eso es Fase 2/5 del plan de trabajo.

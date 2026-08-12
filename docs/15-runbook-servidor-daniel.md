@@ -1,8 +1,8 @@
 # Runbook — aplicar y probar en el servidor real (para quien tenga acceso SSH)
 
-> Complementa `docs/13-plan-de-trabajo-mvp.md` Fase 3 y Fase 4. Ahí está el "qué y por qué" con más contexto; esto es la secuencia literal de comandos, en orden, con qué mirar después de cada uno para saber si salió bien antes de seguir al siguiente. No sigas al paso siguiente si el "verificar" de un paso no da lo esperado — pará ahí y revisá qué pasó.
+> Complementa `docs/13-plan-de-trabajo-mvp.md` Fase 3, 4 y 5. Ahí está el "qué y por qué" con más contexto; esto es la secuencia literal de comandos, en orden, con qué mirar después de cada uno para saber si salió bien antes de seguir al siguiente. No sigas al paso siguiente si el "verificar" de un paso no da lo esperado — pará ahí y revisá qué pasó. **Todo lo que se construyó local en esta sesión (`servicio-razonamiento/`, `laboratorio-tenants/`) no sirve de nada hasta que se ejecuta acá, contra el servidor real — este documento es el puente entre "está escrito" y "está funcionando".**
 
-**Antes de empezar**: todo el código de este runbook (`main.py`, `motor_ejecucion.py`, `admin_cli.py`, `migraciones/002_capacidades.sql`) está escrito, probado localmente (16 pruebas automáticas) y auditado — pero **nunca corrió contra este servidor ni contra Postgres real**. Es la primera vez. Por eso el paso 1 es respaldo antes que nada.
+**Antes de empezar**: todo el código de este runbook (`main.py`, `motor_ejecucion.py`, `admin_cli.py`, `ingesta.py`, `migraciones/002_capacidades.sql`) está escrito, probado localmente (24 pruebas automáticas) y auditado — pero **nunca corrió contra este servidor ni contra Postgres real**. Es la primera vez. Por eso el paso 1 es respaldo antes que nada.
 
 ---
 
@@ -93,6 +93,55 @@ Mandá una pregunta parecida, con otras palabras — ej. **"¿Cada cuánto reinc
 docker exec -it flow-postgres-1 psql -U n8n_flow -d nymoflow -c "SELECT trace->'interpretacion'->>'capacidad_candidata' FROM conversations ORDER BY created_at DESC LIMIT 1;"
 ```
 Debería mostrar el mismo `nombre_tecnico` de la capacidad creada en el paso 5.
+
+---
+
+## Paso 7 — Cargar los 4 tenants de laboratorio (Fase 5)
+
+Solo después de que los pasos 1-6 dieron bien — esto asume que la migración y el código nuevo ya están corriendo sin problemas.
+
+```bash
+# Desde tu máquina local, con el repo actualizado:
+scp -i ~/.ssh/nymoflow_server -r laboratorio-tenants root@161.97.123.182:/opt/flow/uploads/
+```
+
+Para cada uno de los 4 (`tenant_002` Minimercado La Colonial, `tenant_003` Transportes El Dorado, `tenant_004` Spa & Estética Bella Vida, `tenant_005` Comercializadora San José — nombres en `laboratorio-tenants/perfiles.json`):
+
+```sql
+-- Primero crear la fila real en tenants (un UUID nuevo por cada uno):
+docker exec -it flow-postgres-1 psql -U n8n_flow -d nymoflow -c "
+INSERT INTO tenants (name, whatsapp_phone_id, vertical)
+VALUES ('Minimercado La Colonial', 'lab-tenant-002', 'retail')
+RETURNING id;"
+```
+
+Con ese `id` real:
+
+```bash
+# Corriendo Python con acceso a la base (variables DB_HOST/DB_NAME/DB_USER/DB_PASSWORD del .env del servidor):
+cd /opt/flow/uploads/laboratorio-tenants
+python ingesta.py --tenant tenant_002 --tenant-id <el-uuid-que-devolvió-el-insert>
+```
+
+**Verificar**: el comando imprime, por cada archivo, cuántas entidades/eventos nuevos insertó — debería ser un número mayor a 0 y NO fallar con ningún error de Python. Confirmá en la base:
+```sql
+docker exec -it flow-postgres-1 psql -U n8n_flow -d nymoflow -c "SELECT entity_type, count(*) FROM entities WHERE tenant_id='<el-uuid>' GROUP BY entity_type;"
+```
+
+Repetir para los otros 3 tenants.
+
+**Si algo sale mal acá**: `ingesta.py` es idempotente para entidades (correrlo de nuevo no duplica), así que reintentar después de corregir algo es seguro. Si el mapeo automático (Sonnet) propone algo raro para un archivo sin mapeo conocido, el mensaje `[mapeo automático] confianza=...` en la salida del comando lo va a decir — revisar antes de confiar en los datos cargados.
+
+---
+
+## Paso 8 — Aislamiento básico (Fase 5-6)
+
+```sql
+docker exec -it flow-postgres-1 psql -U n8n_flow -d nymoflow -c "
+SELECT tenant_id, count(*) FROM entities GROUP BY tenant_id;"
+```
+
+**Verificar**: cada `tenant_id` de la lista (el real + los 4 nuevos) tiene sus propias filas, sin mezclarse. Si dos tenants distintos muestran números que no cuadran con lo que cargó cada uno en el paso 7, hay un problema de aislamiento — no seguir sin resolverlo.
 
 ---
 

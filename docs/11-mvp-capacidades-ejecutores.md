@@ -123,6 +123,53 @@ CREATE TABLE capacidades_propuestas (
 
 ---
 
+## 5.1 Modelo de conocimiento del tenant (referencia canónica)
+
+Árbol de referencia acordado en sesión (2026-08-11) — cada rama mapeada a lo que existe hoy, con estado honesto (no todo lo que tiene un lugar en el árbol está construido):
+
+```
+CONOCIMIENTO DEL CLIENTE
+│
+├── Datos y fuentes                    → tabla `source_mappings` (+ `raw_ingestions` para el aterrizaje crudo)
+│   ├── ERP                            ❌ sin conector real — solo se simula como export CSV
+│   ├── Excel/CSV                      ✅ `laboratorio-tenants/ingesta.py`, dos caminos: mapeo manual (MAPEOS) o automático (`proponer_mapeo`, Sonnet)
+│   ├── Drive                          ❌ no construido — MCP es el candidato natural cuando exista (sección 8)
+│   ├── correos                        ❌ no construido
+│   └── otras fuentes                  ❌ el modelo es genérico (cualquier fuente cabe en `source_mappings`), pero solo Excel/CSV tiene código real
+│
+├── Entidades                          → tabla `entities` (entity_type genérico, sin tabla nueva por tipo)
+│   ├── productos                      ✅ construido (tenant real + tenant_002/005 de laboratorio)
+│   ├── clientes                       ✅ construido (tenant_004)
+│   ├── pedidos                        ⚠️ DECISIÓN PENDIENTE — hoy modelados como EVENTO en `ingesta.py` (tenant_003), pero la acción controlada de la Fase 6 (cambiar prioridad de un pedido) necesita que sea ENTIDAD (algo con estado mutable) — hay que corregir el mapeo antes de construir esa acción, no es solo un ejemplo del árbol
+│   ├── vendedores                     ❌ no existe en ningún tenant todavía, ni real ni de laboratorio
+│   └── ...                            el modelo soporta cualquier entity_type nuevo sin migrar nada
+│
+├── Procesos / capacidades             → tabla `capacidades` (sección 5) — la parte más sólida de todo el árbol
+│   ├── reporte de ventas              ✅
+│   ├── margen                         ✅
+│   ├── inventario                     ✅
+│   └── ...                            cualquier capacidad nueva nace de una solicitud (sección 6), no de un catálogo
+│
+├── Solicitudes conocidas              → columnas de `capacidades`
+│   ├── ejemplos de cómo las piden     ⚠️ la columna `ejemplos_solicitudes TEXT[]` existe en el schema pero ningún código la llena todavía — hueco de wiring, no de diseño
+│   └── intención normalizada          ✅ `capacidades.nombre_tecnico` / `intencion_normalizada` en la propuesta
+│
+├── Parámetros                         → `capacidades.parametros_schema` + `solicitudes_pendientes.parametros` (JSONB, genérico)
+│   ├── fechas (periodo)               ✅ construido, con el bug de "mes pasado" ya corregido
+│   ├── productos / clientes           ⚠️ hoy solo hay UN slot genérico de entidad por solicitud (`entity_name`) — no soporta dos dimensiones a la vez (ej. "ventas del producto X al cliente Y"); la estructura JSONB lo permitiría, falta extender la extracción en `clasificar_mensaje`
+│   └── ...
+│
+└── Acciones                           → `capacidades.tipo_ejecucion` ('lectura' | 'accion')
+    ├── consultar                      ✅
+    ├── ejecutar                       ✅ (hoy es lo mismo que "consultar" — no están diferenciadas como conceptos distintos)
+    ├── modificar                      ❌ no construido — ningún ejecutor de escritura existe todavía (Fase 6)
+    └── crear                         ⚠️ "crear una capacidad" sí existe (sección 6); "crear un registro de negocio nuevo" (ej. un pedido) no
+```
+
+Leyenda: ✅ construido y con pruebas · ⚠️ tiene un lugar real en el modelo pero está incompleto o sin conectar · ❌ no construido. Ver `docs/13-plan-de-trabajo-mvp.md` para cuándo se resuelve cada ⚠️/❌ y quién lo hace (nosotros en local vs. Daniel en el servidor real).
+
+---
+
 ## 6. Flujo — solicitud nueva (versión final, sin el paso de confirmar resultado)
 
 1. Mensaje sin match → confirma intención (Sí/Reescribir) → cliente confirma.

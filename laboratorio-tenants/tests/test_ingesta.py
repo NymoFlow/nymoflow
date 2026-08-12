@@ -1,0 +1,105 @@
+"""Pruebas de la parte pura de ingesta.py (normalización y validación de
+mapeos) — sin base de datos ni API de Claude. La parte que sí necesita
+Postgres/Anthropic (cargar_archivo, proponer_mapeo) no se pudo probar en
+esta sesión por falta de acceso — ver docs/13-plan-de-trabajo-mvp.md Fase 2.
+
+Correr con: pytest laboratorio-tenants/tests/test_ingesta.py -v
+"""
+
+import sys
+from datetime import date
+from pathlib import Path
+
+import pandas as pd
+import pytest
+
+sys.path.insert(0, str(Path(__file__).parent.parent))
+import ingesta
+
+
+def test_normalizar_entidades_tenant_002():
+    df = pd.DataFrame([{"SKU": "P0001", "Nombre": "Gaseosa A", "Categoria": "Bebidas", "PrecioUnitario": 3000, "CostoUnitario": 1800}])
+    mapeo = ingesta.MAPEOS_REFERENCIA["tenant_002"]["productos.xlsx"]
+    resultado = ingesta.normalizar_entidades(df, mapeo)
+    assert resultado[0]["entity_type"] == "producto"
+    assert resultado[0]["external_id"] == "P0001"
+    assert resultado[0]["name"] == "Gaseosa A"
+    assert resultado[0]["attributes"]["precio_unitario"] == 3000
+
+
+def test_normalizar_eventos_erp_convierte_fecha_dd_mm_aaaa():
+    # Caso real que motivó agregar formato_fecha al mapeo: el ERP viejo
+    # usa DD/MM/AAAA, no ISO -- si esto no convierte bien, todo el resto
+    # del sistema (que asume ISO) rompe silenciosamente.
+    df = pd.DataFrame([{"COD_ART": "ART0001", "FEC_MOV": "19/03/2026", "CANT": 8, "IMPORTE": 66532.0, "TIPO_MOV": "VTA"}])
+    mapeo = ingesta.MAPEOS_REFERENCIA["tenant_005"]["ERP_export.csv"]
+    resultado = ingesta.normalizar_eventos(df, mapeo)
+    assert resultado[0]["event_date"] == "2026-03-19"
+    assert resultado[0]["quantity"] == 8
+
+
+def test_normalizar_eventos_filtra_por_desde_fecha():
+    df = pd.DataFrame([
+        {"Fecha": "2026-08-01", "Cantidad": 1, "Total": 1000, "SKU": "P1", "Producto": "X"},
+        {"Fecha": "2026-08-10", "Cantidad": 2, "Total": 2000, "SKU": "P1", "Producto": "X"},
+    ])
+    mapeo = ingesta.MAPEOS_REFERENCIA["tenant_002"]["ventas.xlsx"]
+    resultado = ingesta.normalizar_eventos(df, mapeo, desde_fecha=date(2026, 8, 5))
+    assert len(resultado) == 1
+    assert resultado[0]["event_date"] == "2026-08-10"
+
+
+# ---------------------------------------------------------------------------
+# validar_mapeo_estructura — la validación que atrapa un mapeo mal armado
+# (propio o propuesto por Sonnet) antes de intentar usarlo contra la base.
+# ---------------------------------------------------------------------------
+
+def test_validar_mapeo_acepta_mapeo_bien_formado():
+    mapeo = {"tipo": "entidad", "entity_type": "producto", "id_columna": "SKU", "columnas": {"name": "Nombre"}}
+    ingesta.validar_mapeo_estructura(mapeo, ["SKU", "Nombre", "Precio"])  # no debe lanzar
+
+
+def test_validar_mapeo_rechaza_columna_inexistente():
+    mapeo = {"tipo": "entidad", "entity_type": "producto", "id_columna": "SKU", "columnas": {"name": "ColumnaFantasma"}}
+    with pytest.raises(ingesta.MapeoInvalido):
+        ingesta.validar_mapeo_estructura(mapeo, ["SKU", "Nombre"])
+
+
+def test_validar_mapeo_entidad_requiere_name():
+    mapeo = {"tipo": "entidad", "entity_type": "producto", "id_columna": "SKU", "columnas": {}}
+    with pytest.raises(ingesta.MapeoInvalido):
+        ingesta.validar_mapeo_estructura(mapeo, ["SKU"])
+
+
+def test_validar_mapeo_evento_requiere_event_date():
+    mapeo = {"tipo": "evento", "event_type": "venta", "entidad_columna": "SKU", "columnas": {}}
+    with pytest.raises(ingesta.MapeoInvalido):
+        ingesta.validar_mapeo_estructura(mapeo, ["SKU"])
+
+
+def test_validar_mapeo_rechaza_tipo_invalido():
+    mapeo = {"tipo": "otra_cosa", "columnas": {}}
+    with pytest.raises(ingesta.MapeoInvalido):
+        ingesta.validar_mapeo_estructura(mapeo, [])
+
+
+# ---------------------------------------------------------------------------
+# comparar_mapeos — el "golden set" del mapeo automático: monitorea qué tan
+# bien lo hizo el agente contra un mapeo de referencia, nunca lo reemplaza
+# (decisión de sesión 2026-08-11: el agente siempre arma el mapeo, incluso
+# para los tenants de laboratorio, que existen para probar justo esto).
+# ---------------------------------------------------------------------------
+
+def test_comparar_mapeos_detecta_coincidencia_total():
+    referencia = ingesta.MAPEOS_REFERENCIA["tenant_002"]["productos.xlsx"]
+    resultado = ingesta.comparar_mapeos(referencia, referencia)
+    assert resultado["tipo_coincide"] is True
+    assert resultado["entity_type_coincide"] is True
+    assert resultado["campos_que_el_agente_no_encontro"] == []
+
+
+def test_comparar_mapeos_detecta_campo_faltante():
+    referencia = {"tipo": "entidad", "entity_type": "producto", "columnas": {"name": "Nombre", "attributes.precio": "Precio"}}
+    propuesto = {"tipo": "entidad", "entity_type": "producto", "columnas": {"name": "Nombre"}}  # el agente no vio "Precio"
+    resultado = ingesta.comparar_mapeos(propuesto, referencia)
+    assert resultado["campos_que_el_agente_no_encontro"] == ["attributes.precio=Precio"]

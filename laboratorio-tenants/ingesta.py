@@ -4,11 +4,26 @@ Cierra el hueco entre "los archivos se generan/actualizan" (generar_datos.py,
 simular_dia.py) y "el servicio de razonamiento puede verlos" — hasta ahora
 nada cargaba esos archivos a Postgres.
 
-No hay detección automática de columnas por IA en esta primera versión —
-cada tenant tiene un MAPEO explícito (mismo concepto que
-`source_mappings.column_map`, ya en el schema): qué columna de origen es
-cada campo canónico. Es deliberado: mezclar "detectar estructura sola" con
-"cargar los datos" habría hecho esto imposible de probar sin una base real.
+**Decisión de sesión (2026-08-11), corrigiendo una versión anterior de este
+archivo**: el agente (`proponer_mapeo`, Sonnet) es SIEMPRE quien arma el
+mapeo, incluso para los 4 tenants de laboratorio — no hay atajo. Los
+tenants de laboratorio existen para PROBAR que el agente construye el
+modelo del cliente solo; dárselo ya armado a mano habría sido saltarse
+justo lo que hay que validar.
+
+`MAPEOS_REFERENCIA` (el mapeo escrito a mano para los 4 tenants conocidos)
+se conserva, pero cambia de rol: ya no es un atajo que reemplaza al
+agente — es la **referencia contra la que se compara** lo que el agente
+propuso, para poder monitorear qué tan bien lo hizo (`comparar_mapeos()`).
+Es lo mismo que un golden set le hace a la clasificación de capacidades,
+aplicado acá a la estructura de datos.
+
+`proponer_mapeo()` nunca "detecta y aplica en silencio" — el mapeo
+propuesto queda marcado `status='sugerido'` en `tenant_data_dictionary`
+(ese valor ya estaba previsto en el schema desde el diseño original) hasta
+que alguien lo revise. Esto es lo que permite que el sistema reciba un
+archivo con CUALQUIER estructura — necesario para que un cliente nuevo no
+dependa de que un desarrollador le escriba el mapeo a mano.
 
 Idempotente para entidades (no duplica si se corre dos veces — busca por
 `attributes.external_id` antes de insertar). Para eventos, la carga diaria
@@ -18,12 +33,15 @@ completo cada vez.
 Uso:
     python ingesta.py --tenant tenant_002 --tenant-id <uuid-real-en-postgres>                     # carga histórica completa
     python ingesta.py --tenant tenant_002 --tenant-id <uuid> --desde-fecha 2026-08-12              # solo eventos nuevos desde esa fecha
+    python ingesta.py --tenant tenant_006 --tenant-id <uuid> --archivo cualquiera.csv              # archivo sin mapeo conocido -> Sonnet propone uno
 
 Requiere las mismas variables de entorno que servicio-razonamiento/main.py
-(DB_HOST, DB_NAME, DB_USER, DB_PASSWORD).
+(DB_HOST, DB_NAME, DB_USER, DB_PASSWORD) y, solo para el camino 2,
+ANTHROPIC_API_KEY.
 """
 
 import argparse
+import json
 import os
 from datetime import date, datetime
 from pathlib import Path
@@ -37,7 +55,7 @@ RAIZ = Path(__file__).parent
 # canónico -> columna de origen. "attributes.X" guarda X en el JSONB de la
 # entidad. Para eventos, "event_date"/"quantity"/"amount" son columnas
 # reales de `events`; lo demás cae en `metadata`.
-MAPEOS = {
+MAPEOS_REFERENCIA = {
     "tenant_002": {
         "productos.xlsx": {
             "tipo": "entidad", "entity_type": "producto", "id_columna": "SKU",
@@ -84,6 +102,116 @@ MAPEOS = {
         },
     },
 }
+
+
+MODELO_MAPEO = "claude-sonnet-5"
+
+GRAMATICA_MAPEO = """
+Un mapeo tiene esta forma exacta:
+{
+  "tipo": "entidad" | "evento",
+  "entity_type": "<nombre en español, ej. 'producto', 'cliente', 'vendedor'>",
+  "event_type": "<solo si tipo=evento, ej. 'venta', 'pedido'>",
+  "id_columna": "<solo si tipo=entidad: columna que identifica cada fila de forma única>",
+  "entidad_columna": "<solo si tipo=evento: columna que dice a qué entidad pertenece este evento>",
+  "columnas": {"<campo_canonico>": "<columna_de_origen_exacta>", ...},
+  "formato_fecha": "<código strptime si la fecha no es AAAA-MM-DD, ej. '%d/%m/%Y', o null>",
+  "metadata_columnas": ["<columnas que no encajan en ningún campo canónico pero vale la pena guardar>"],
+  "confianza": "alta" | "media" | "baja",
+  "notas": "<qué te hizo dudar, si aplica>"
+}
+Campos canónicos válidos para "columnas":
+- Si tipo=entidad: "name" (obligatorio) y "attributes.<lo que sea>" para cualquier otro atributo (ej. "attributes.precio_unitario").
+- Si tipo=evento: "event_date" (obligatorio), "quantity", "amount" (numéricos, opcionales según el archivo).
+"""
+
+
+class MapeoInvalido(ValueError):
+    pass
+
+
+def validar_mapeo_estructura(mapeo: dict, columnas_reales: list[str]) -> None:
+    """Pura — sin API ni DB. Rechaza un mapeo que referencia columnas que
+    no existen en el archivo, o que le falta algo obligatorio — la misma
+    idea que motor_ejecucion.validar_plan_estructura, aplicada acá."""
+    if mapeo.get("tipo") not in ("entidad", "evento"):
+        raise MapeoInvalido(f"tipo inválido: {mapeo.get('tipo')}")
+
+    columnas_referenciadas = list(mapeo.get("columnas", {}).values()) + mapeo.get("metadata_columnas", [])
+    if mapeo["tipo"] == "entidad":
+        if "id_columna" not in mapeo:
+            raise MapeoInvalido("mapeo de entidad necesita 'id_columna'")
+        if "name" not in mapeo.get("columnas", {}):
+            raise MapeoInvalido("mapeo de entidad necesita 'columnas.name'")
+        columnas_referenciadas.append(mapeo["id_columna"])
+    else:
+        if "entidad_columna" not in mapeo:
+            raise MapeoInvalido("mapeo de evento necesita 'entidad_columna'")
+        if "event_date" not in mapeo.get("columnas", {}):
+            raise MapeoInvalido("mapeo de evento necesita 'columnas.event_date'")
+        columnas_referenciadas.append(mapeo["entidad_columna"])
+
+    faltantes = [c for c in columnas_referenciadas if c not in columnas_reales]
+    if faltantes:
+        raise MapeoInvalido(f"el mapeo referencia columnas que no existen en el archivo: {faltantes}")
+
+
+def proponer_mapeo(nombre_archivo: str, columnas: list[str], muestra: list[dict], costos=None) -> dict:
+    """Sonnet propone cómo mapear un archivo sin mapeo conocido. Nunca se
+    aplica en silencio — el llamador decide qué hacer con la propuesta
+    (guardarla como 'sugerido' en tenant_data_dictionary, mostrársela a un
+    admin, etc.). Requiere ANTHROPIC_API_KEY."""
+    import anthropic
+
+    client = anthropic.Anthropic()
+    system = (
+        "Sos quien diseña cómo importar un archivo de negocio (ventas, "
+        "inventario, clientes, pedidos...) al modelo de datos de NymoFlow. "
+        f"El modelo tiene solo dos formas: entidades (cosas con estado: "
+        f"productos, clientes) y eventos (cosas que pasaron: ventas, "
+        f"pedidos, movimientos). Analizá las columnas y la muestra de filas "
+        f"que te paso, y proponé el mapeo con esta gramática exacta:\n{GRAMATICA_MAPEO}\n"
+        "Si no estás seguro de algo, marcá 'confianza' como 'media' o "
+        "'baja' y explicá la duda en 'notas' — no lo ocultes para que la "
+        "propuesta se vea más limpia."
+    )
+    mensaje = f"Archivo: {nombre_archivo}\nColumnas: {columnas}\nMuestra de filas:\n{json.dumps(muestra, ensure_ascii=False, default=str, indent=2)}"
+
+    respuesta = client.messages.create(
+        model=MODELO_MAPEO,
+        max_tokens=1024,
+        system=system,
+        messages=[{"role": "user", "content": mensaje}],
+        output_config={
+            "format": {
+                "type": "json_schema",
+                "schema": {
+                    "type": "object",
+                    "properties": {
+                        "tipo": {"type": "string", "enum": ["entidad", "evento"]},
+                        "entity_type": {"type": "string"},
+                        "event_type": {"anyOf": [{"type": "string"}, {"type": "null"}]},
+                        "id_columna": {"anyOf": [{"type": "string"}, {"type": "null"}]},
+                        "entidad_columna": {"anyOf": [{"type": "string"}, {"type": "null"}]},
+                        "columnas": {"type": "object"},
+                        "formato_fecha": {"anyOf": [{"type": "string"}, {"type": "null"}]},
+                        "metadata_columnas": {"type": "array", "items": {"type": "string"}},
+                        "confianza": {"type": "string", "enum": ["alta", "media", "baja"]},
+                        "notas": {"type": "string"},
+                    },
+                    "required": ["tipo", "entity_type", "event_type", "id_columna", "entidad_columna",
+                                 "columnas", "formato_fecha", "metadata_columnas", "confianza", "notas"],
+                    "additionalProperties": False,
+                },
+            }
+        },
+    )
+    if costos is not None:
+        costos.registrar(MODELO_MAPEO, respuesta.usage)
+
+    mapeo = json.loads(next(b.text for b in respuesta.content if b.type == "text"))
+    validar_mapeo_estructura(mapeo, columnas)  # revienta acá si Sonnet propuso algo que no calza, antes de guardarlo
+    return mapeo
 
 
 def _limpiar(valor):
@@ -140,7 +268,7 @@ def normalizar_eventos(df: pd.DataFrame, mapeo: dict, desde_fecha: date | None =
     return resultado
 
 
-def _actualizar_diccionario(conn, tenant_id: str, entity_type: str, columnas_map: dict) -> None:
+def _actualizar_diccionario(conn, tenant_id: str, entity_type: str, columnas_map: dict, status: str) -> None:
     with conn.cursor() as cur:
         for campo in columnas_map:
             if not campo.startswith("attributes."):
@@ -148,20 +276,63 @@ def _actualizar_diccionario(conn, tenant_id: str, entity_type: str, columnas_map
             cur.execute(
                 """
                 INSERT INTO tenant_data_dictionary (tenant_id, entity_type, campo, status)
-                VALUES (%s, %s, %s, 'confirmado')
+                VALUES (%s, %s, %s, %s)
                 ON CONFLICT (tenant_id, entity_type, campo) DO NOTHING
                 """,
-                (tenant_id, entity_type, campo.split(".", 1)[1]),
+                (tenant_id, entity_type, campo.split(".", 1)[1], status),
             )
     conn.commit()
 
 
-def cargar_archivo(conn, tenant_id: str, ruta: Path, mapeo: dict, desde_fecha: date | None) -> dict:
+def comparar_mapeos(propuesto: dict, referencia: dict) -> dict:
+    """Compara lo que propuso el agente contra un mapeo de referencia
+    conocido (escrito a mano en su momento) — para MONITOREAR qué tan bien
+    lo hizo, nunca para reemplazar su decisión. Mismo espíritu que un
+    golden set aplicado a estructura de datos en vez de a capacidades."""
+    columnas_prop = set(propuesto.get("columnas", {}).items())
+    columnas_ref = set(referencia.get("columnas", {}).items())
+    return {
+        "tipo_coincide": propuesto.get("tipo") == referencia.get("tipo"),
+        "entity_type_coincide": propuesto.get("entity_type") == referencia.get("entity_type"),
+        "campos_coincidentes": sorted(f"{k}={v}" for k, v in columnas_prop & columnas_ref),
+        "campos_solo_el_agente": sorted(f"{k}={v}" for k, v in columnas_prop - columnas_ref),
+        "campos_que_el_agente_no_encontro": sorted(f"{k}={v}" for k, v in columnas_ref - columnas_prop),
+    }
+
+
+def resolver_mapeo(carpeta: str, archivo: str, ruta: Path, costos=None) -> tuple[dict, str, dict | None]:
+    """El agente (`proponer_mapeo`) SIEMPRE arma el mapeo — incluso para los
+    4 tenants de laboratorio, que existen justamente para probar que lo
+    hace bien solo (decisión de sesión 2026-08-11, corrigiendo un diseño
+    anterior que le daba el mapeo ya hecho). Si hay un mapeo de referencia
+    conocido para este archivo, se usa SOLO para comparar y monitorear —
+    nunca para saltarse al agente. Devuelve (mapeo, origen, comparación_o_None)."""
+    df = pd.read_excel(ruta) if ruta.suffix == ".xlsx" else pd.read_csv(ruta)
+    muestra = df.head(5).to_dict("records")
+    mapeo = proponer_mapeo(archivo, list(df.columns), muestra, costos)
+    print(f"  [agente] confianza={mapeo['confianza']} — {mapeo['notas'] or '(sin notas)'}")
+
+    comparacion = None
+    referencia = MAPEOS_REFERENCIA.get(carpeta, {}).get(archivo)
+    if referencia:
+        comparacion = comparar_mapeos(mapeo, referencia)
+        faltantes = comparacion["campos_que_el_agente_no_encontro"] or "ninguno"
+        print(
+            f"  [monitoreo vs. referencia] tipo coincide={comparacion['tipo_coincide']}, "
+            f"entity_type coincide={comparacion['entity_type_coincide']}, "
+            f"campos que el agente no encontró={faltantes}"
+        )
+
+    return mapeo, "automatico", comparacion
+
+
+def cargar_archivo(conn, tenant_id: str, ruta: Path, mapeo: dict, desde_fecha: date | None, origen_mapeo: str = "manual") -> dict:
     """Requiere conexión real a Postgres — NO se probó contra una base real
     en esta sesión (sin acceso), solo la normalización pura de arriba tiene
     pruebas automatizadas. Antes de confiar en esto, correrlo contra la
     base de desarrollo (Fase 2 del plan)."""
     df = pd.read_excel(ruta) if ruta.suffix == ".xlsx" else pd.read_csv(ruta)
+    status_diccionario = "confirmado" if origen_mapeo == "manual" else "sugerido"
 
     if mapeo["tipo"] == "entidad":
         filas = normalizar_entidades(df, mapeo)
@@ -180,7 +351,7 @@ def cargar_archivo(conn, tenant_id: str, ruta: Path, mapeo: dict, desde_fecha: d
                 )
                 nuevas += 1
         conn.commit()
-        _actualizar_diccionario(conn, tenant_id, mapeo["entity_type"], mapeo["columnas"])
+        _actualizar_diccionario(conn, tenant_id, mapeo["entity_type"], mapeo["columnas"], status_diccionario)
         return {"tipo": "entidad", "nuevas": nuevas, "procesadas": len(filas)}
 
     # tipo == "evento"
@@ -206,19 +377,24 @@ def cargar_archivo(conn, tenant_id: str, ruta: Path, mapeo: dict, desde_fecha: d
     return {"tipo": "evento", "insertados": insertados, "procesadas": len(filas)}
 
 
-def cargar_tenant(conn, tenant_id: str, carpeta: str, desde_fecha: date | None = None) -> None:
-    mapeos_tenant = MAPEOS[carpeta]
+def cargar_tenant(conn, tenant_id: str, carpeta: str, desde_fecha: date | None = None, costos=None) -> None:
+    """Funciona para cualquier carpeta `laboratorio-tenants/<carpeta>/`, no
+    solo las 4 ya conocidas en MAPEOS_REFERENCIA — un tenant nuevo sin mapeo escrito a
+    mano cae automáticamente en `resolver_mapeo()` -> `proponer_mapeo()`."""
     ruta = RAIZ / carpeta
+    archivos = sorted(f.name for f in ruta.iterdir() if f.suffix in (".csv", ".xlsx"))
+
+    resueltos = [(archivo, *resolver_mapeo(carpeta, archivo, ruta / archivo, costos)) for archivo in archivos]
 
     # Entidades primero -- los eventos necesitan poder encontrarlas por external_id.
-    for archivo, mapeo in mapeos_tenant.items():
+    for archivo, mapeo, origen, _comparacion in resueltos:
         if mapeo["tipo"] == "entidad":
-            r = cargar_archivo(conn, tenant_id, ruta / archivo, mapeo, desde_fecha)
-            print(f"  {archivo}: {r['nuevas']} entidades nuevas ({r['procesadas']} procesadas)")
-    for archivo, mapeo in mapeos_tenant.items():
+            r = cargar_archivo(conn, tenant_id, ruta / archivo, mapeo, desde_fecha, origen)
+            print(f"  {archivo} ({origen}): {r['nuevas']} entidades nuevas ({r['procesadas']} procesadas)")
+    for archivo, mapeo, origen, _comparacion in resueltos:
         if mapeo["tipo"] == "evento":
-            r = cargar_archivo(conn, tenant_id, ruta / archivo, mapeo, desde_fecha)
-            print(f"  {archivo}: {r['insertados']} eventos insertados ({r['procesadas']} procesadas)")
+            r = cargar_archivo(conn, tenant_id, ruta / archivo, mapeo, desde_fecha, origen)
+            print(f"  {archivo} ({origen}): {r['insertados']} eventos insertados ({r['procesadas']} procesadas)")
 
 
 def conectar_db():
@@ -230,7 +406,7 @@ def conectar_db():
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("--tenant", required=True, choices=MAPEOS.keys())
+    parser.add_argument("--tenant", required=True, help="nombre de la carpeta en laboratorio-tenants/ (cualquiera, no solo las 4 conocidas)")
     parser.add_argument("--tenant-id", required=True, help="UUID real del tenant en Postgres")
     parser.add_argument("--desde-fecha", type=date.fromisoformat, default=None)
     args = parser.parse_args()

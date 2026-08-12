@@ -26,18 +26,19 @@ Con las 5 fórmulas fijas, cada capacidad nueva significaba que alguien de nosot
 ## Qué ya está hecho — con honestidad sobre qué falta
 
 **Construido y probado (localmente, sin tocar el servidor):**
-- `motor_ejecucion.py`, `main.py`, `admin_cli.py`, migración de base de datos — 16 pruebas automatizadas pasando.
-- Una auditoría con dos agentes de IA (uno simulando el sistema, otro revisando esa simulación línea por línea contra el código real) encontró **3 problemas reales** antes de dar esto por bueno — el más serio: un plan de ejecución incompleto podía hacer que el sistema se cayera sin responderle al cliente. Los tres ya están corregidos y con pruebas que cubren específicamente esos casos.
-- Datos sintéticos + nombres para 4 tenants de laboratorio (`laboratorio-tenants/`), un script que simula días nuevos llegando, y un conector que lee esos archivos y los normaliza al modelo de datos (probado que la normalización funciona bien, incluso con un formato de fecha distinto en uno de los tenants).
+- `motor_ejecucion.py`, `main.py`, `admin_cli.py`, migración de base de datos — 24 pruebas automatizadas pasando (16 del motor de ejecución + 8 de la ingesta de datos).
+- Una auditoría con dos agentes de IA (uno simulando el sistema, otro revisando esa simulación línea por línea contra el código real) encontró **3 problemas reales** antes de dar esto por bueno — el más serio: un plan de ejecución incompleto podía hacer que el sistema se cayera sin responderle al cliente. Los tres ya están corregidos.
+- Datos sintéticos + nombres para 4 tenants de laboratorio (`laboratorio-tenants/`), un script que simula días nuevos llegando, y un conector (`ingesta.py`) que lee esos archivos y los normaliza — con dos caminos: mapeo ya conocido, o **mapeo automático** (Sonnet mira un archivo nuevo y propone cómo interpretarlo, sin que nadie tenga que programarlo a mano — necesario para que un cliente nuevo no dependa de un desarrollador).
 
 **Diseñado pero todavía sin construir** (para que no sea sorpresa más adelante):
-- Asesoría proactiva del admin (pedirle al sistema que sugiera capacidades antes de que un cliente las pida).
-- Una acción de escritura real (hoy todo es solo lectura/consulta).
+- Asesoría proactiva del admin.
+- Una acción de escritura real (hoy todo es solo lectura/consulta) — **tiene una decisión de diseño pendiente**: hoy modelé "pedido" como un evento (algo que ya pasó), pero para poder cambiarle la prioridad necesita ser una entidad (algo con estado). Hay que corregir esto antes de construir la acción.
 - Botones interactivos de WhatsApp — hoy el sí/no se interpreta como texto libre, funciona pero no es la UI final.
 - Pruebas automáticas de precisión (golden set) y de aislamiento entre tenants.
+- El mapeo automático nunca llamó a la API real de Claude (consume crédito, no se corrió en esta sesión).
 - Nada de esto se ha probado contra Postgres real — todas las pruebas hasta ahora corrieron con una base de datos falsa, local.
 
-**Nada de esto se ha aplicado al servidor real ni se ha subido al repo compartido todavía** — eso espera tu confirmación.
+**Ya está subido al repo** (`git pull` para traerlo) — pero **nada se ha aplicado al servidor real todavía**, eso es literalmente lo que sigue y lo que te toca a vos (ver abajo).
 
 ## Decisiones que necesito de ti
 
