@@ -57,6 +57,22 @@ PRECIOS_POR_MILLON = {
 
 MINUTOS_EXPIRACION_SOLICITUD = 30
 
+# Corta el bucle donde un cliente que intenta cambiar de tema a mitad de una
+# confirmación queda atrapado repitiendo la pregunta vieja: cada mensaje
+# nuevo se interpreta primero como respuesta a la solicitud pendiente
+# (buscar_solicitud_pendiente), así que si el cliente en realidad ya está
+# preguntando otra cosa, interpretar_confirmacion() lo va a marcar
+# "ambiguo" una y otra vez hasta que expire (30 min — demasiado lento para
+# no sentirse como que el sistema "se puso loco"). Después de este número
+# de "ambiguo" seguidos, se abandona la solicitud vieja y el mensaje actual
+# se reclasifica de cero, como si no hubiera nada pendiente.
+MAX_INTENTOS_AMBIGUOS = 2
+
+# Jerarquía de roles para verificar `capacidades.rol_minimo` antes de
+# ejecutar una acción (tipo_ejecucion='accion') — 'is_admin' siempre pasa,
+# sin importar el rol. Ver docs/12 escenario 6.
+JERARQUIA_ROLES = {"empleado": 0, "dueño": 1}
+
 # Vocabulario de periodo que el clasificador puede extraer. Si en el futuro
 # una capacidad necesita un eje de parámetro distinto (producto, cliente,
 # vendedor, sucursal), este esquema se extiende — el mecanismo (JSONB en
@@ -79,6 +95,7 @@ Un plan de ejecución es {"pasos": [...]}. Cada paso tiene "id" (nombre único d
 - "diferencia_consecutiva": diferencia en días entre eventos consecutivos de la misma entidad, resumida (filtro_event_type, funcion_resumen: avg/sum/count/max/min) — para preguntas de frecuencia/recurrencia.
 - "combinar": combina resultados de pasos anteriores por id (o id.campo si ese paso devuelve varios valores) con formula en resta/ratio/ratio_escalado/porcentaje/escala/producto, más "constante" opcional. Un paso "combinar" solo puede referenciar ids que ya aparecieron antes en la lista.
 Los campos numéricos de events están limitados a "quantity" y "amount" — cualquier otro dato del negocio vive en entities.attributes y se lee con "agregar" sobre tabla "entities".
+Todo esto es de LECTURA. No existe una operación de escritura en esta gramática — si la solicitud implica modificar algo (no solo consultarlo), marcá "tipo_ejecucion":"accion" mencionándolo en "riesgos" y "plan_calculo", pero el "plan_ejecucion" que compongas debe ser igual de solo-lectura que cualquier otro (calcular/mostrar lo relevante) — la escritura real la habilita después, a mano, un humano del equipo, nunca algo que vos generás sola.
 """
 
 app = FastAPI(title="NymoFlow — Servicio de razonamiento")
@@ -137,7 +154,8 @@ def buscar_solicitud_pendiente(conn, tenant_id: str, user_phone: str) -> dict | 
         cur.execute(
             """
             SELECT id, tipo, nombre_tecnico_catalogo, capacidad_id, entity_name,
-                   parametros, mensaje_original, propuesta, costo_estimado, created_at
+                   parametros, mensaje_original, propuesta, costo_estimado, created_at,
+                   intentos_ambiguos
             FROM solicitudes_pendientes
             WHERE tenant_id = %s AND user_phone = %s AND status = 'pendiente'
             ORDER BY created_at DESC
@@ -181,6 +199,30 @@ def obtener_capacidad_por_id(conn, tenant_id: str, capacidad_id) -> dict | None:
         )
         fila = cur.fetchone()
         return dict(fila) if fila else None
+
+
+def obtener_rol_usuario(conn, tenant_id: str, user_phone: str) -> dict:
+    """Rol de quien escribió, para verificar `capacidades.rol_minimo` antes
+    de ejecutar una acción. n8n ya trae esto en el nodo 3 pero no lo manda
+    hoy en el body de /procesar (docs/12) — se vuelve a consultar acá en
+    vez de pedirle a n8n que cambie su forma de llamar, porque las reglas
+    de negocio (quién puede hacer qué) son responsabilidad del servicio de
+    razonamiento, no de un nodo de integración."""
+    with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
+        cur.execute(
+            "SELECT role, is_admin FROM tenant_users WHERE tenant_id = %s AND phone = %s",
+            (tenant_id, user_phone),
+        )
+        fila = cur.fetchone()
+        return dict(fila) if fila else {"role": None, "is_admin": False}
+
+
+def tiene_permiso(rol_minimo: str | None, usuario: dict) -> bool:
+    if usuario.get("is_admin"):
+        return True
+    nivel_usuario = JERARQUIA_ROLES.get(usuario.get("role") or "", -1)
+    nivel_requerido = JERARQUIA_ROLES.get(rol_minimo or "empleado", 0)
+    return nivel_usuario >= nivel_requerido
 
 
 def obtener_diccionario_datos(conn, tenant_id: str) -> list[dict]:
@@ -478,10 +520,21 @@ def guardar_capacidad_propuesta(
     return str(propuesta_id)
 
 
-def promover_capacidad(conn, propuesta_id: str, revisado_por: str | None = None) -> str:
+def promover_capacidad(conn, propuesta_id: str, revisado_por: str | None = None, auto: bool = False) -> str:
     """Única función que convierte una propuesta aprobada en una capacidad
     activa — la misma para cualquier caso, nunca un INSERT distinto por
-    capacidad. Queda en 'en_observacion', nunca 'activa' directo."""
+    capacidad. Queda en 'en_observacion', nunca 'activa' directo.
+
+    `auto=True` es el camino de una solicitud de cliente: se ejecuta y se
+    promueve en el momento, sin esperar a que nadie apruebe (no tiene
+    sentido hacer esperar al cliente una revisión que puede tardar horas).
+    La corrección del 2026-08-11 (docs/16 sección C.2) es que esto ya NO
+    significa "sin revisión humana nunca" — la capacidad queda marcada
+    `pendiente_notificacion_admin=true` y `capacidades_propuestas.status`
+    pasa a `'auto_promovida'` (no `'aprobada'`, que se reserva para cuando
+    un humano de verdad la revisó) — admin_cli.py `listar_nuevas`/`revisar`
+    es el camino para que el admin la apruebe/rechace después, sin bloquear
+    la respuesta al cliente."""
     with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
         cur.execute("SELECT * FROM capacidades_propuestas WHERE id = %s", (propuesta_id,))
         propuesta = cur.fetchone()
@@ -500,13 +553,14 @@ def promover_capacidad(conn, propuesta_id: str, revisado_por: str | None = None)
             INSERT INTO capacidades
                 (tenant_id, vertical, nombre_tecnico, descripcion_para_clasificar, descripcion_canonica,
                  parametros_schema, datos_requeridos, plan_ejecucion, tipo_ejecucion,
-                 status, origen, activo, riesgos)
+                 status, origen, activo, riesgos, pendiente_notificacion_admin)
             VALUES (
                 %(tenant_id)s,
                 (SELECT vertical FROM tenants WHERE id = %(tenant_id)s),
                 %(nombre_tecnico)s, %(objetivo)s, %(descripcion_canonica)s,
                 %(parametros_schema)s, %(datos_requeridos)s, %(plan_ejecucion)s,
-                %(tipo_ejecucion)s, 'en_observacion', 'ia_asistida', true, %(riesgos)s
+                %(tipo_ejecucion)s, 'en_observacion', 'ia_asistida', true, %(riesgos)s,
+                %(pendiente_notificacion)s
             )
             RETURNING id
             """,
@@ -525,6 +579,11 @@ def promover_capacidad(conn, propuesta_id: str, revisado_por: str | None = None)
                 # pero tiene que quedar visible acá para revisión — antes se
                 # generaba y se perdía (encontrado por auditoría 2026-08-11).
                 "riesgos": propuesta.get("riesgos"),
+                # auto=True (solicitud de cliente): nadie la aprobó todavía —
+                # queda marcada para que admin_cli.py la muestre después.
+                # auto=False (análisis proactivo, ya pasó por admin_cli.py
+                # aprobar): el admin la está aprobando en este mismo llamado.
+                "pendiente_notificacion": auto,
             },
         )
         capacidad_id = cur.fetchone()["id"]
@@ -532,23 +591,80 @@ def promover_capacidad(conn, propuesta_id: str, revisado_por: str | None = None)
         cur.execute(
             """
             UPDATE capacidades_propuestas
-            SET status = 'aprobada', capacidad_id = %s, revisado_por = %s, revisado_at = now()
+            SET status = %s, capacidad_id = %s, revisado_por = %s,
+                revisado_at = CASE WHEN %s THEN NULL ELSE now() END
             WHERE id = %s
             """,
-            (capacidad_id, revisado_por, propuesta_id),
+            ("auto_promovida" if auto else "aprobada", capacidad_id, revisado_por, auto, propuesta_id),
         )
     conn.commit()
     return str(capacidad_id)
 
 
+def revisar_capacidad_auto_promovida(conn, capacidad_id: str, decision: str, revisado_por: str | None = None) -> None:
+    """El admin aprueba, rechaza (retira) o simplemente confirma una
+    capacidad que ya se auto-promovió y ya está respondiendo a clientes
+    (docs/16 sección C.2) — nunca vuelve a crearla, esta función solo la
+    marca como revisada. `decision` es 'aprobar' o 'rechazar'."""
+    if decision not in ("aprobar", "rechazar"):
+        raise ValueError(f"decisión inválida: {decision}")
+
+    with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
+        cur.execute(
+            "SELECT id, tenant_id FROM capacidades WHERE id = %s AND pendiente_notificacion_admin = true",
+            (capacidad_id,),
+        )
+        capacidad = cur.fetchone()
+    if not capacidad:
+        raise ValueError(f"no hay una capacidad pendiente de revisión con id {capacidad_id}")
+
+    nuevo_status_capacidad = "retirada" if decision == "rechazar" else None  # None = no tocar status
+    with conn.cursor() as cur:
+        if nuevo_status_capacidad:
+            cur.execute(
+                """
+                UPDATE capacidades
+                SET status = %s, pendiente_notificacion_admin = false, revisado_por = %s, revisado_at = now()
+                WHERE id = %s
+                """,
+                (nuevo_status_capacidad, revisado_por, capacidad_id),
+            )
+        else:
+            cur.execute(
+                """
+                UPDATE capacidades
+                SET pendiente_notificacion_admin = false, revisado_por = %s, revisado_at = now()
+                WHERE id = %s
+                """,
+                (revisado_por, capacidad_id),
+            )
+        cur.execute(
+            """
+            UPDATE capacidades_propuestas
+            SET status = %s, revisado_por = %s, revisado_at = now()
+            WHERE capacidad_id = %s AND status = 'auto_promovida'
+            """,
+            ("aprobada" if decision == "aprobar" else "rechazada", revisado_por, capacidad_id),
+        )
+    conn.commit()
+
+
 def ejecutar_capacidad(
-    conn, pendiente: dict, tenant_id: str, vertical: str, business_rules: dict | None,
+    conn, pendiente: dict, tenant_id: str, vertical: str, user_phone: str, business_rules: dict | None,
     costos: AcumuladorCosto, trace: dict,
 ) -> str:
     capacidad = obtener_capacidad_por_id(conn, tenant_id, pendiente["capacidad_id"]) if pendiente.get("capacidad_id") else None
     if not capacidad or not capacidad.get("plan_ejecucion"):
         trace["error_ejecucion"] = "capacidad sin plan de ejecución asignado"
         return "Esa capacidad todavía no está lista para ejecutarse — el equipo la revisa pronto."
+
+    # Acciones (escritura, docs/12 escenario 6) necesitan rol suficiente —
+    # nunca las de lectura, que cualquiera puede pedir.
+    if capacidad.get("tipo_ejecucion") == "accion":
+        usuario = obtener_rol_usuario(conn, tenant_id, user_phone)
+        if not tiene_permiso(capacidad.get("rol_minimo"), usuario):
+            trace["permiso_denegado"] = {"rol_minimo": capacidad.get("rol_minimo"), "rol_usuario": usuario.get("role")}
+            return "No tienes permiso para hacer esto — solo un rol autorizado puede confirmarlo."
 
     entity_id = None
     if pendiente.get("entity_name"):
@@ -573,7 +689,7 @@ def ejecutar_capacidad(
         return 'No tengo el costo unitario registrado para este producto, así que no puedo calcular el margen todavía.'
 
     trace["datos_utilizados"] = {"plan_ejecucion": capacidad["plan_ejecucion"], "parametros": pendiente.get("parametros")}
-    trace["ejecucion"] = {"metricas": metricas}
+    trace["ejecucion"] = {"metricas": metricas, "entity_id": entity_id}
 
     return redactar_respuesta(
         vertical, capacidad["nombre_tecnico"], metricas, business_rules,
@@ -616,15 +732,61 @@ def proponer_y_confirmar(conn, mensaje: MensajeEntrante, clasificacion: dict) ->
     return {"paso": "propuesta_enviada", "solicitud_id": str(solicitud_id), "respuesta": propuesta}
 
 
+def _clasificar_y_proponer(conn, mensaje: MensajeEntrante, costos: AcumuladorCosto, trace: dict) -> dict:
+    """Clasifica el mensaje desde cero y arma la propuesta/confirmación —
+    el camino normal cuando no hay nada pendiente (procesar()), y también
+    el camino de "reintento" cuando se abandona una solicitud pendiente
+    por ambigüedad repetida (resolver_confirmacion())."""
+    capacidades = obtener_capacidades_activas(conn, mensaje.tenant_id)
+    clasificacion = clasificar_mensaje(mensaje.vertical, mensaje.text, capacidades, costos)
+    trace["interpretacion"] = {
+        **trace.get("interpretacion", {}),
+        "tipo_solicitud": "consulta" if clasificacion["tipo"] == "conocida" else "solicitud_nueva",
+        "intencion": clasificacion["nombre_tecnico"],
+        "capacidad_candidata": clasificacion["nombre_tecnico"],
+        "capacidad_id": str(clasificacion["capacidad_id"]) if clasificacion["capacidad_id"] else None,
+        "parametros_extraidos": clasificacion["parametros"],
+        "entidades_extraidas": [clasificacion["entity_name"]] if clasificacion["entity_name"] else [],
+    }
+    return proponer_y_confirmar(conn, mensaje, clasificacion)
+
+
 def resolver_confirmacion(conn, pendiente: dict, mensaje: MensajeEntrante, costos: AcumuladorCosto, trace: dict) -> dict:
     resultado = interpretar_confirmacion(mensaje.text, costos)
 
     if resultado == "ambiguo":
-        return {
-            "paso": "confirmacion_ambigua",
-            "solicitud_id": str(pendiente["id"]),
-            "respuesta": f"No entendí bien tu respuesta. {pendiente['propuesta']}",
+        intentos = (pendiente.get("intentos_ambiguos") or 0) + 1
+
+        if intentos < MAX_INTENTOS_AMBIGUOS:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "UPDATE solicitudes_pendientes SET intentos_ambiguos = %s WHERE id = %s",
+                    (intentos, pendiente["id"]),
+                )
+            conn.commit()
+            return {
+                "paso": "confirmacion_ambigua",
+                "solicitud_id": str(pendiente["id"]),
+                "respuesta": f"No entendí bien tu respuesta. {pendiente['propuesta']}",
+            }
+
+        # Se repitió la ambigüedad MAX_INTENTOS_AMBIGUOS veces seguidas —
+        # corta el bucle: en vez de seguir repitiendo la misma pregunta
+        # hasta que expire sola a los 30 minutos (docs/16 sección "revisar
+        # que el agente no se comporte errático"), se abandona la solicitud
+        # vieja y el mensaje actual se reclasifica de cero, por si el
+        # cliente en realidad ya cambió de tema.
+        with conn.cursor() as cur:
+            cur.execute(
+                "UPDATE solicitudes_pendientes SET status = 'expirada', resolved_at = now() WHERE id = %s",
+                (pendiente["id"],),
+            )
+        conn.commit()
+        trace["interpretacion"] = {
+            "tipo": "abandonada_por_ambiguedad_repetida",
+            "solicitud_abandonada_id": str(pendiente["id"]),
         }
+        return _clasificar_y_proponer(conn, mensaje, costos, trace)
 
     if resultado == "rechaza":
         with conn.cursor() as cur:
@@ -661,13 +823,16 @@ def resolver_confirmacion(conn, pendiente: dict, mensaje: MensajeEntrante, costo
 
     if pendiente["tipo"] == "conocida":
         respuesta = ejecutar_capacidad(
-            conn, pendiente, mensaje.tenant_id, mensaje.vertical, mensaje.business_rules, costos, trace,
+            conn, pendiente, mensaje.tenant_id, mensaje.vertical, mensaje.user_phone,
+            mensaje.business_rules, costos, trace,
         )
     else:
         # Nueva confirmada: Sonnet diseña la capacidad completa (objetivo +
         # plan de ejecución propio) y se ejecuta de inmediato — no espera
         # aprobación de nadie para responder al cliente. La capacidad queda
-        # guardada 'en_observacion' para reutilizarse después.
+        # guardada 'en_observacion', marcada `pendiente_notificacion_admin`
+        # para que el admin la apruebe/rechace DESPUÉS (docs/16 sección
+        # C.2 — antes esto quedaba sin ningún control humano).
         propuesta = generar_propuesta_capacidad(conn, mensaje.tenant_id, pendiente["mensaje_original"], costos)
         propuesta_id = guardar_capacidad_propuesta(
             conn, mensaje.tenant_id, pendiente["mensaje_original"], propuesta, origen_propuesta="solicitud_cliente",
@@ -683,8 +848,20 @@ def resolver_confirmacion(conn, pendiente: dict, mensaje: MensajeEntrante, costo
                 "Esto todavía no lo puedo resolver solo — lo anoté para que "
                 "el equipo lo revise directamente contigo."
             )
+        elif propuesta.get("tipo_ejecucion") == "accion" and not tiene_permiso(
+            "dueño", obtener_rol_usuario(conn, mensaje.tenant_id, mensaje.user_phone)
+        ):
+            # Una acción de escritura genuinamente nueva (nunca antes vista)
+            # no tiene todavía un rol_minimo propio revisado por nadie — se
+            # exige el rol más alto por defecto hasta que un admin la
+            # apruebe y, si corresponde, la relaje.
+            trace["permiso_denegado"] = {"rol_minimo": "dueño (por defecto, acción nueva)"}
+            respuesta = (
+                "Esto implica modificar algo, y todavía no está aprobado para "
+                "que cualquiera lo confirme — lo anoté para que el equipo lo revise."
+            )
         else:
-            capacidad_id = promover_capacidad(conn, propuesta_id)
+            capacidad_id = promover_capacidad(conn, propuesta_id, auto=True)
             trace["conocimiento_generado"]["capacidad_id"] = capacidad_id
             try:
                 entity_id = None
@@ -694,7 +871,7 @@ def resolver_confirmacion(conn, pendiente: dict, mensaje: MensajeEntrante, costo
                 metricas = motor_ejecucion.ejecutar_plan(
                     conn, mensaje.tenant_id, propuesta["plan_ejecucion"], {}, entity_id=entity_id,
                 )
-                trace["ejecucion"] = {"metricas": metricas}
+                trace["ejecucion"] = {"metricas": metricas, "entity_id": entity_id}
                 respuesta = redactar_respuesta(
                     mensaje.vertical, propuesta["intencion_normalizada"], metricas,
                     mensaje.business_rules, pendiente["mensaje_original"], costos,
@@ -747,20 +924,25 @@ def procesar(mensaje: MensajeEntrante) -> dict:
             }
             resultado = resolver_confirmacion(conn, pendiente, mensaje, costos, trace)
         else:
-            capacidades = obtener_capacidades_activas(conn, mensaje.tenant_id)
-            clasificacion = clasificar_mensaje(mensaje.vertical, mensaje.text, capacidades, costos)
-            trace["interpretacion"] = {
-                "tipo_solicitud": "consulta" if clasificacion["tipo"] == "conocida" else "solicitud_nueva",
-                "intencion": clasificacion["nombre_tecnico"],
-                "capacidad_candidata": clasificacion["nombre_tecnico"],
-                "capacidad_id": str(clasificacion["capacidad_id"]) if clasificacion["capacidad_id"] else None,
-                "parametros_extraidos": clasificacion["parametros"],
-                "entidades_extraidas": [clasificacion["entity_name"]] if clasificacion["entity_name"] else [],
-            }
-            resultado = proponer_y_confirmar(conn, mensaje, clasificacion)
+            resultado = _clasificar_y_proponer(conn, mensaje, costos, trace)
 
         resultado.setdefault("costo_estimado", round(costos.total_usd, 6))
         resultado["trace"] = trace
+
+        # Campos de conveniencia a nivel superior (no solo dentro de
+        # `trace`) para que el nodo 11 de n8n los pueda mapear directo a
+        # columnas de `conversations` (intent/entity_id/tipo_tarea) sin
+        # tener que parsear JSON anidado — ver docs/16 sección B.2/D. El
+        # dato completo y autoritativo sigue siendo `trace`; esto es
+        # mejor-esfuerzo, puede venir en None si el paso no llegó a
+        # resolverse (ej. quedó en confirmación ambigua).
+        interpretacion = trace.get("interpretacion", {})
+        ejecucion = trace.get("ejecucion", {})
+        resultado["intent"] = interpretacion.get("intencion") or interpretacion.get("capacidad_candidata")
+        resultado["entity_id"] = ejecucion.get("entity_id")
+        resultado["tipo_tarea"] = (
+            "solicitud_nueva" if interpretacion.get("tipo_solicitud") == "solicitud_nueva" else "orden_usuario"
+        )
         return resultado
     finally:
         conn.close()

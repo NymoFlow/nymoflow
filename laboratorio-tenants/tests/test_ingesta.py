@@ -103,3 +103,63 @@ def test_comparar_mapeos_detecta_campo_faltante():
     propuesto = {"tipo": "entidad", "entity_type": "producto", "columnas": {"name": "Nombre"}}  # el agente no vio "Precio"
     resultado = ingesta.comparar_mapeos(propuesto, referencia)
     assert resultado["campos_que_el_agente_no_encontro"] == ["attributes.precio=Precio"]
+
+
+# ---------------------------------------------------------------------------
+# tenant_003/pedidos.csv — corregido 2026-08-11 (docs/16 sección B.4/C.4):
+# "pedido" pasó de evento a entidad, porque la acción controlada de Fase 6
+# (cambiar prioridad) necesita algo con estado mutable, no algo que ya pasó.
+# ---------------------------------------------------------------------------
+
+def test_normalizar_entidades_tenant_003_pedido_como_entidad():
+    df = pd.DataFrame([{
+        "pedido_id": "PED-00001", "cliente": "Ana Gómez", "fecha": "2026-08-10",
+        "producto": "Filtro de aceite", "cantidad": 3, "estado": "pendiente", "prioridad": "normal",
+    }])
+    mapeo = ingesta.MAPEOS_REFERENCIA["tenant_003"]["pedidos.csv"]
+    resultado = ingesta.normalizar_entidades(df, mapeo)
+    assert resultado[0]["entity_type"] == "pedido"
+    assert resultado[0]["external_id"] == "PED-00001"
+    assert resultado[0]["name"] == "PED-00001"
+    assert resultado[0]["attributes"]["prioridad"] == "normal"
+    assert resultado[0]["attributes"]["cliente"] == "Ana Gómez"
+
+
+# ---------------------------------------------------------------------------
+# _aterrizar_crudo — Bronze, corregido 2026-08-11 (docs/16 sección B.3/C.3):
+# antes ningún código escribía en raw_ingestions.
+# ---------------------------------------------------------------------------
+
+class _CursorFalso:
+    def __init__(self, consultas):
+        self._consultas = consultas
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_a):
+        return False
+
+    def execute(self, query, valores=None):
+        self._consultas.append((query.strip().split()[0], valores))
+
+
+class _ConexionFalsa:
+    def __init__(self):
+        self.consultas: list[tuple[str, object]] = []
+        self.commits = 0
+
+    def cursor(self, cursor_factory=None):
+        return _CursorFalso(self.consultas)
+
+    def commit(self):
+        self.commits += 1
+
+
+def test_aterrizar_crudo_inserta_una_fila_por_registro_del_archivo():
+    df = pd.DataFrame([{"a": 1}, {"a": 2}, {"a": 3}])
+    conn = _ConexionFalsa()
+    ingesta._aterrizar_crudo(conn, "tenant-x", "archivo:prueba.csv", df)
+    inserts = [q for q, _v in conn.consultas if q == "INSERT"]
+    assert len(inserts) == 3
+    assert conn.commits == 1

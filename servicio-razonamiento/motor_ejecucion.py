@@ -27,12 +27,20 @@ nunca una tabla consultable):
 - combinar: toma resultados de pasos anteriores y los combina con una
   fórmula de lista blanca (resta, ratio, ratio_escalado, porcentaje,
   escala, producto).
+- actualizar: ÚNICA operación de escritura (docs/12 escenario 6, acciones
+  tipo_ejecucion='accion') — cambia un atributo de una entity, restringido
+  a una lista blanca fija de campos (CAMPOS_ATTRIBUTES_ACTUALIZABLES), con
+  el valor tomado de un parámetro en tiempo de ejecución o fijo en el
+  plan. Nunca toca otra tabla, nunca permite un nombre de campo arbitrario.
 
 Regla de seguridad no negociable: `tenant_id` y `entity_id` SIEMPRE los pasa
 el llamador (nunca vienen dentro del plan ni de nada que el modelo
 controle), y todo nombre de campo/función que se interpola en SQL se valida
 contra una lista blanca antes de usarse — este módulo nunca arma SQL a
-partir de texto libre generado por un modelo.
+partir de texto libre generado por un modelo. Antes de ejecutar un paso
+'actualizar', quien llama a `ejecutar_plan` es responsable de verificar
+permisos (`capacidades.rol_minimo` contra el usuario) — este módulo no
+conoce usuarios, solo ejecuta lo que ya se autorizó.
 """
 
 from datetime import date, timedelta
@@ -42,7 +50,15 @@ import psycopg2.extras
 FUNCIONES_AGREGACION_PERMITIDAS = {"sum", "avg", "count", "max", "min"}
 CAMPOS_EVENTS_PERMITIDOS = {"quantity", "amount"}
 FORMULAS_COMBINAR_PERMITIDAS = {"resta", "ratio", "ratio_escalado", "porcentaje", "escala", "producto"}
-OPERACIONES_PERMITIDAS = {"agregar", "agrupar_rankear", "serie_temporal", "diferencia_consecutiva", "combinar"}
+OPERACIONES_PERMITIDAS = {
+    "agregar", "agrupar_rankear", "serie_temporal", "diferencia_consecutiva", "combinar", "actualizar",
+}
+
+# Lista blanca explícita de qué atributo de una entity se puede escribir —
+# a propósito chica y a mano, no "cualquier campo que el plan pida". Ampliar
+# esto es una decisión de producto (qué se deja mutar por una acción), no
+# un detalle técnico — nunca se infiere de lo que Sonnet proponga.
+CAMPOS_ATTRIBUTES_ACTUALIZABLES = {"prioridad", "estado"}
 
 CAMPOS_REQUERIDOS_POR_OPERACION = {
     "agregar": ["tabla"],
@@ -50,6 +66,7 @@ CAMPOS_REQUERIDOS_POR_OPERACION = {
     "serie_temporal": ["campo", "filtro_event_type"],
     "diferencia_consecutiva": ["filtro_event_type"],
     "combinar": ["formula", "operandos"],
+    "actualizar": ["tabla", "campo_attributes"],
 }
 
 
@@ -144,6 +161,14 @@ def validar_plan_estructura(plan: dict) -> None:
                         f"paso 'combinar' ({paso['id']}) referencia un id desconocido o que "
                         f"todavía no existe en el plan: {referencia}"
                     )
+
+        elif operacion == "actualizar":
+            if paso["tabla"] != "entities":
+                raise PlanInvalido(f"paso '{paso['id']}' (actualizar): tabla no soportada para escritura: {paso['tabla']}")
+            if paso["campo_attributes"] not in CAMPOS_ATTRIBUTES_ACTUALIZABLES:
+                raise PlanInvalido(f"paso '{paso['id']}': campo de escritura no permitido: {paso['campo_attributes']}")
+            if "valor_parametro" not in paso and "valor_fijo" not in paso:
+                raise PlanInvalido(f"paso '{paso['id']}' (actualizar) necesita 'valor_parametro' o 'valor_fijo'")
 
         ids_conocidos.add(paso["id"])
 
@@ -308,6 +333,44 @@ def _paso_diferencia_consecutiva(conn, tenant_id: str, paso: dict):
     return {"resultado": float(valor) if valor is not None else None}
 
 
+def _paso_actualizar(conn, tenant_id: str, paso: dict, parametros: dict | None, entity_id: str | None):
+    """Única operación de escritura. `entity_id` lo resuelve el llamador
+    (main.py, buscando por `entity_name` contra `entities` con el mismo
+    aislamiento por tenant que toda lectura) — este módulo nunca decide a
+    qué entidad le escribe, solo ejecuta contra la que ya se resolvió."""
+    if not entity_id:
+        raise PlanInvalido("paso 'actualizar' requiere una entidad resuelta")
+    if paso["tabla"] != "entities":
+        raise PlanInvalido(f"tabla no soportada para escritura: {paso['tabla']}")
+
+    campo = paso["campo_attributes"]
+    if campo not in CAMPOS_ATTRIBUTES_ACTUALIZABLES:
+        raise PlanInvalido(f"campo de escritura no permitido: {campo}")
+
+    if "valor_fijo" in paso:
+        valor = paso["valor_fijo"]
+    else:
+        valor = (parametros or {}).get(paso["valor_parametro"])
+        if valor is None:
+            raise PlanInvalido(f"falta el parámetro '{paso['valor_parametro']}' para actualizar '{campo}'")
+
+    with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
+        cur.execute(
+            """
+            UPDATE entities
+            SET attributes = jsonb_set(COALESCE(attributes, '{}'::jsonb), %s::text[], to_jsonb(%s::text))
+            WHERE tenant_id = %s AND id = %s
+            RETURNING attributes
+            """,
+            ([campo], str(valor), tenant_id, entity_id),
+        )
+        fila = cur.fetchone()
+    if not fila:
+        raise PlanInvalido("la entidad a actualizar no existe para este tenant")
+    conn.commit()
+    return {"actualizado": True, "campo": campo, "valor_nuevo": valor}
+
+
 def _extraer_valor(contexto: dict, ruta: str):
     actual = contexto
     for parte in ruta.split("."):
@@ -362,6 +425,8 @@ def ejecutar_plan(conn, tenant_id: str, plan: dict, parametros: dict | None, ent
             resultado = _paso_serie_temporal(conn, tenant_id, paso)
         elif operacion == "diferencia_consecutiva":
             resultado = _paso_diferencia_consecutiva(conn, tenant_id, paso)
+        elif operacion == "actualizar":
+            resultado = _paso_actualizar(conn, tenant_id, paso, parametros, entity_id)
         else:  # "combinar"
             resultado = _paso_combinar(contexto, paso)
 

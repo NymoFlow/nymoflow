@@ -1,8 +1,14 @@
-"""Ingesta: CSV/XLSX → entities/events (Silver) → tenant_data_dictionary.
+"""Ingesta: CSV/XLSX → raw_ingestions (Bronze) → entities/events (Silver) → tenant_data_dictionary.
 
 Cierra el hueco entre "los archivos se generan/actualizan" (generar_datos.py,
 simular_dia.py) y "el servicio de razonamiento puede verlos" — hasta ahora
 nada cargaba esos archivos a Postgres.
+
+**Corrección 2026-08-11 (docs/16 sección B.3/C.3)**: antes esto iba directo
+de CSV/XLSX a `entities`/`events`, sin pasar por `raw_ingestions` — la
+tabla existía en el schema pero ningún código la usaba, así que "mantener
+origen y trazabilidad" no se cumplía de verdad. Ahora `cargar_archivo()`
+aterriza cada fila cruda (`_aterrizar_crudo`) antes de normalizar.
 
 **Decisión de sesión (2026-08-11), corrigiendo una versión anterior de este
 archivo**: el agente (`proponer_mapeo`, Sonnet) es SIEMPRE quien arma el
@@ -72,10 +78,27 @@ MAPEOS_REFERENCIA = {
             "tipo": "entidad", "entity_type": "repuesto", "id_columna": "producto",
             "columnas": {"name": "producto", "attributes.inventario_actual": "cantidad_disponible", "attributes.ubicacion": "ubicacion"},
         },
+        # Decisión de sesión (2026-08-11, docs/16 sección B.4/C.4): "pedido"
+        # estaba mapeado como EVENTO (algo que pasó), pero la acción
+        # controlada de Fase 6 (cambiar prioridad de un pedido) necesita que
+        # sea ENTIDAD (algo con estado mutable) — motor_ejecucion.py solo
+        # sabe escribir sobre `entities.attributes`, nunca sobre `events`.
+        # Corregido acá: "producto"/"cantidad" pasan a ser atributos del
+        # pedido en vez de columnas de evento; ya no hay relación con la
+        # entidad "repuesto" vía entidad_columna (queda como atributo de
+        # texto, no como FK) — es una limitación conocida y aceptable para
+        # el alcance del piloto, no bloquea la acción de prioridad.
         "pedidos.csv": {
-            "tipo": "evento", "event_type": "pedido", "entidad_columna": "producto",
-            "columnas": {"event_date": "fecha", "quantity": "cantidad"},
-            "metadata_columnas": ["cliente", "estado", "prioridad", "pedido_id"],
+            "tipo": "entidad", "entity_type": "pedido", "id_columna": "pedido_id",
+            "columnas": {
+                "name": "pedido_id",
+                "attributes.cliente": "cliente",
+                "attributes.producto": "producto",
+                "attributes.cantidad": "cantidad",
+                "attributes.fecha_pedido": "fecha",
+                "attributes.estado": "estado",
+                "attributes.prioridad": "prioridad",
+            },
         },
     },
     "tenant_004": {
@@ -326,6 +349,30 @@ def resolver_mapeo(carpeta: str, archivo: str, ruta: Path, costos=None) -> tuple
     return mapeo, "automatico", comparacion
 
 
+def _aterrizar_crudo(conn, tenant_id: str, source: str, df: pd.DataFrame) -> None:
+    """Bronze (docs/06 sección 3.1, `raw_ingestions`) — corrige un gap real
+    encontrado en la auditoría del 2026-08-11 (docs/16 sección B.3): esta
+    tabla existía en el schema desde el principio pero ningún código la
+    usaba, así que "mantener origen y trazabilidad" no se cumplía de
+    verdad. Aterriza cada fila del archivo tal cual llegó, ANTES de
+    normalizar — si más adelante cambia la lógica de mapeo, queda el crudo
+    para reprocesar sin haber perdido el dato original.
+
+    Simplificación deliberada: se marca `processed=true` de una (esta
+    carga es síncrona, no hay cola async todavía) y no se enlaza
+    `processed_into_event_id` fila por fila — el join exacto crudo→evento
+    normalizado no es necesario para cumplir "trazabilidad de origen", solo
+    "que quede guardado lo que llegó"."""
+    filas = df.to_dict("records")
+    with conn.cursor() as cur:
+        for fila in filas:
+            cur.execute(
+                "INSERT INTO raw_ingestions (tenant_id, source, raw_payload, processed) VALUES (%s, %s, %s, true)",
+                (tenant_id, source, psycopg2.extras.Json(fila, dumps=lambda v: json.dumps(v, default=str))),
+            )
+    conn.commit()
+
+
 def cargar_archivo(conn, tenant_id: str, ruta: Path, mapeo: dict, desde_fecha: date | None, origen_mapeo: str = "manual") -> dict:
     """Requiere conexión real a Postgres — NO se probó contra una base real
     en esta sesión (sin acceso), solo la normalización pura de arriba tiene
@@ -333,6 +380,7 @@ def cargar_archivo(conn, tenant_id: str, ruta: Path, mapeo: dict, desde_fecha: d
     base de desarrollo (Fase 2 del plan)."""
     df = pd.read_excel(ruta) if ruta.suffix == ".xlsx" else pd.read_csv(ruta)
     status_diccionario = "confirmado" if origen_mapeo == "manual" else "sugerido"
+    _aterrizar_crudo(conn, tenant_id, f"archivo:{ruta.name}", df)
 
     if mapeo["tipo"] == "entidad":
         filas = normalizar_entidades(df, mapeo)

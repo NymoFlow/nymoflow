@@ -42,6 +42,9 @@ class ConexionFalsa:
     def cursor(self, cursor_factory=None):
         return CursorFalso(self._respuestas)
 
+    def commit(self):
+        pass  # el paso 'actualizar' hace commit propio (es el único de escritura)
+
 
 # ---------------------------------------------------------------------------
 # reporte_ventas — un solo paso "agregar"
@@ -249,6 +252,82 @@ def test_combinar_rechaza_formula_no_permitida():
 # ---------------------------------------------------------------------------
 # serie_temporal — caso de "proyección de ventas" (solicitud nueva típica).
 # ---------------------------------------------------------------------------
+
+def test_validar_plan_rechaza_actualizar_campo_no_permitido():
+    plan = {"pasos": [{"id": "x", "operacion": "actualizar", "tabla": "entities", "campo_attributes": "costo_unitario", "valor_fijo": "999"}]}
+    with pytest.raises(motor.PlanInvalido):
+        motor.validar_plan_estructura(plan)
+
+
+def test_validar_plan_rechaza_actualizar_sin_valor():
+    plan = {"pasos": [{"id": "x", "operacion": "actualizar", "tabla": "entities", "campo_attributes": "prioridad"}]}
+    with pytest.raises(motor.PlanInvalido):
+        motor.validar_plan_estructura(plan)
+
+
+def test_validar_plan_rechaza_actualizar_sobre_events():
+    plan = {"pasos": [{"id": "x", "operacion": "actualizar", "tabla": "events", "campo_attributes": "prioridad", "valor_fijo": "alta"}]}
+    with pytest.raises(motor.PlanInvalido):
+        motor.validar_plan_estructura(plan)
+
+
+def test_validar_plan_acepta_actualizar_bien_formado():
+    plan = {"pasos": [{"id": "x", "operacion": "actualizar", "tabla": "entities", "campo_attributes": "prioridad", "valor_fijo": "alta"}]}
+    motor.validar_plan_estructura(plan)  # no debe lanzar
+
+
+# ---------------------------------------------------------------------------
+# actualizar — única operación de escritura (docs/12 escenario 6, acción
+# controlada). Corregido 2026-08-11 tras la auditoría de arquitectura: antes
+# el motor no tenía ninguna forma de escribir, así que la acción del piloto
+# no se podía construir.
+# ---------------------------------------------------------------------------
+
+PLAN_SUBIR_PRIORIDAD = {
+    "pasos": [
+        {"id": "subir_prioridad", "operacion": "actualizar", "tabla": "entities", "campo_attributes": "prioridad", "valor_fijo": "alta", "requiere_entidad": True},
+    ]
+}
+
+PLAN_CAMBIAR_ESTADO_DINAMICO = {
+    "pasos": [
+        {"id": "cambiar_estado", "operacion": "actualizar", "tabla": "entities", "campo_attributes": "estado", "valor_parametro": "nuevo_estado", "requiere_entidad": True},
+    ]
+}
+
+
+def test_actualizar_con_valor_fijo():
+    conn = ConexionFalsa([{"attributes": {"prioridad": "alta"}}])
+    resultado = motor.ejecutar_plan(conn, "tenant-x", PLAN_SUBIR_PRIORIDAD, {}, entity_id="pedido-1")
+    assert resultado["subir_prioridad"]["actualizado"] is True
+    assert resultado["subir_prioridad"]["valor_nuevo"] == "alta"
+
+
+def test_actualizar_con_valor_de_parametro():
+    conn = ConexionFalsa([{"attributes": {"estado": "entregado"}}])
+    resultado = motor.ejecutar_plan(
+        conn, "tenant-x", PLAN_CAMBIAR_ESTADO_DINAMICO, {"nuevo_estado": "entregado"}, entity_id="pedido-1",
+    )
+    assert resultado["cambiar_estado"]["valor_nuevo"] == "entregado"
+
+
+def test_actualizar_falla_si_falta_el_parametro_en_tiempo_de_ejecucion():
+    conn = ConexionFalsa([])  # nunca debería llegar a tocar la base
+    with pytest.raises(motor.PlanInvalido):
+        motor.ejecutar_plan(conn, "tenant-x", PLAN_CAMBIAR_ESTADO_DINAMICO, {}, entity_id="pedido-1")
+
+
+def test_actualizar_falla_sin_entidad_resuelta():
+    conn = ConexionFalsa([])
+    with pytest.raises(motor.PlanInvalido):
+        motor.ejecutar_plan(conn, "tenant-x", PLAN_SUBIR_PRIORIDAD, {}, entity_id=None)
+
+
+def test_actualizar_falla_si_la_entidad_no_existe_para_el_tenant():
+    conn = ConexionFalsa([None])  # RETURNING no devolvió fila -- tenant_id/id no coincidieron
+    with pytest.raises(motor.PlanInvalido):
+        motor.ejecutar_plan(conn, "tenant-x", PLAN_SUBIR_PRIORIDAD, {}, entity_id="pedido-ajeno")
+
 
 def test_serie_temporal_tendencia_lineal_proyecta_al_alza():
     plan = {"pasos": [{"id": "serie", "operacion": "serie_temporal", "campo": "amount", "filtro_event_type": "venta", "agrupar_por": "mes", "historial_periodos": 4, "proyectar_periodos": 2, "metodo_proyeccion": "tendencia_lineal"}]}

@@ -65,6 +65,19 @@ Además se corrigieron 3 inconsistencias entre esta documentación y el código 
 
 **Total de pruebas automatizadas al 2026-08-11 (dos suites separadas, cada una se corre desde su propia carpeta)**: 16 en `servicio-razonamiento/tests/` (motor de ejecución) + 8 en `laboratorio-tenants/tests/` (normalización y validación de mapeos, agregadas junto con el mapeo automático) = **24 en total**. Ninguna de las dos corrió nunca contra Postgres ni Claude reales — ambas usan datos falsos o funciones puras.
 
+### Auditoría de arquitectura (`docs/16-revision-arquitectura-mvp.md`, 2026-08-11, misma tarde) — 4 correcciones adicionales
+
+Revisión independiente comparando la arquitectura definida originalmente contra lo construido. Encontró 2 gaps críticos (contradecían requisitos explícitos, no eran solo huecos genéricos) y aprovechó para resolver 2 pendientes que ya estaban anotados. Los 4 ya están en código, local, mismo estándar que el resto de la Fase 1 — sin correr contra Postgres/Claude reales todavía:
+
+1. **Crítico, corregido — la aprobación del admin había desaparecido del camino de cliente.** Una capacidad nueva que nace de un mensaje real se ejecutaba y se promovía a `en_observacion` sin que ningún humano se enterara — `admin_cli.py` solo cubría el camino de análisis proactivo. `migraciones/003_revision_y_permisos.sql` agrega `capacidades.pendiente_notificacion_admin`; `admin_cli.py listar_nuevas`/`revisar` es el camino nuevo para aprobar/rechazar DESPUÉS de que el cliente ya recibió su respuesta (no se sacrificó la latencia).
+2. **Riesgo de bucle, corregido — el pedido explícito de esta revisión fue "vigilar que el agente no se ponga loco o quede en bucle".** Se encontró un caso real: un mensaje nuevo se interpreta siempre primero como respuesta a una confirmación pendiente; si el cliente ya había cambiado de tema, el sistema repetía la misma pregunta vieja indefinidamente (hasta los 30 minutos de expiración). `main.py` ahora corta ese bucle después de `MAX_INTENTOS_AMBIGUOS=2` respuestas ambiguas seguidas — abandona la solicitud vieja y reclasifica el mensaje actual de cero.
+3. **Bloqueaba la Fase 6, resuelto — `motor_ejecucion.py` no tenía ninguna operación de escritura.** Se agregó `"actualizar"` (lista blanca de campos, solo `entities.attributes`, nunca otra tabla), con verificación de `capacidades.rol_minimo` antes de ejecutar cualquier acción.
+4. **Bloqueaba la Fase 6, resuelto — decisión de modelado de `pedido` pendiente desde `docs/11`.** `laboratorio-tenants/ingesta.py`: `tenant_003/pedidos.csv` pasó de mapearse como evento a mapearse como entidad (`entity_type='pedido'`), porque la acción controlada necesita algo con estado mutable.
+
+**Total de pruebas automatizadas al 2026-08-11 (misma tarde, tras estas 4 correcciones)**: 33 en `servicio-razonamiento/tests/` — 25 en `test_motor_ejecucion.py` (16 previas + 9 nuevas de `"actualizar"`: 4 de validación de estructura + 5 de ejecución) y 8 nuevas en `test_bucle_confirmacion.py` (3 de corte de bucle + 5 de `tiene_permiso`) — más 12 en `laboratorio-tenants/tests/` (10 previas + 2 nuevas: `pedido`-como-entidad y aterrizaje en `raw_ingestions`) = **45 en total, 45/45 pasando**. Sigue sin correr ninguna contra Postgres ni Claude reales.
+
+**Pendiente real que solo se resuelve en el servidor (Daniel, Fase 3)**: la mitad de la corrección de observabilidad (B.2 de `docs/16`) que sí requiere tocar la UI de n8n — `/procesar` ya devuelve `intent`/`entity_id`/`tipo_tarea` a nivel superior de la respuesta, pero el nodo 11 real todavía no los guarda en `conversations`. Ver Fase 3 más abajo, ítem agregado explícitamente.
+
 ---
 
 ## Fase 2 — Validar contra una base de desarrollo (todavía no producción)
@@ -94,10 +107,11 @@ Además se corrigieron 3 inconsistencias entre esta documentación y el código 
 |---|---|---|
 | **Arquitectura/Infra** | Confirmar acceso SSH — pendiente para Sergio (ver conversación anterior sobre Vaultwarden/llave propia). Sin esto, esta fase la hace Daniel. | Servidor Contabo, `/opt/flow/` |
 | **Datos** | `pg_dump --schema-only` de respaldo antes de nada — mismo patrón que ya documenta `BITACORA.md` para migraciones anteriores. | Servidor, `/opt/flow/backups/` |
-| **Datos** | Aplicar la migración 002 (reescrita) en una sola transacción contra la base `nymoflow` real. | `psql` contra el servidor |
+| **Datos** | Aplicar la migración 002 (reescrita) **y la 003** (agregada 2026-08-11 tras la auditoría de `docs/16` — `pendiente_notificacion_admin`/`revisado_por`/`revisado_at` en `capacidades`, `intentos_ambiguos` en `solicitudes_pendientes`) en la misma ventana, una transacción cada una. | `psql` contra el servidor |
 | **Aplicación** | Desplegar `main.py`/`motor_ejecucion.py`/`admin_cli.py` nuevos — `scp -i ~/.ssh/nymoflow_server -r servicio-razonamiento root@161.97.123.182:/opt/flow/` seguido de `ssh -i ~/.ssh/nymoflow_server root@161.97.123.182 "cd /opt/flow && docker compose up -d --build razonamiento"` (mismo proceso ya documentado en `servicio-razonamiento/README.md`). | Servidor |
-| **Integraciones** | Nada cambia en n8n — los nodos 1-4/10-11 siguen apuntando al mismo endpoint `http://razonamiento:8000/procesar`. | n8n, sin tocar nodos |
+| **[NUEVO] Integraciones** | Actualizar el nodo 11 de n8n (`Guardar conversación`) para que el `INSERT INTO conversations` agregue `trace`, `intent`, `entity_id`, `tipo_tarea` — `/procesar` ya los devuelve (`trace` completo, y `intent`/`entity_id`/`tipo_tarea` a nivel superior de la respuesta, agregados en la auditoría del 2026-08-11 justamente para que este mapeo sea directo). Sin esto, el golden set de la Fase 6 no tiene con qué medir. | n8n, nodo 11 — **único cambio de n8n en toda esta fase**, los nodos 1-4 siguen igual |
 | **Prueba** | Repetir contra el servidor real las mismas verificaciones ya documentadas en `BITACORA.md` (ej. "artículo A": 3 unidades, inventario 40 → mismo resultado) — confirmar que las 5 capacidades migradas siguen respondiendo igual que antes de tocar nada. | WhatsApp real, tenant de prueba |
+| **[NUEVO] Prueba** | Verificar que una conversación real deja `trace`/`intent`/`entity_id`/`tipo_tarea` en la fila de `conversations` — confirma que el cambio del nodo 11 quedó bien conectado antes de seguir a la Fase 4. | WhatsApp real, consulta directa a `conversations` |
 
 ---
 
@@ -112,6 +126,8 @@ Además se corrigieron 3 inconsistencias entre esta documentación y el código 
 |---|---|---|
 | **Flujo** | Mandar por WhatsApp real una pregunta que hoy no tiene capacidad (ej. algo que no sea ninguna de las 5 actuales), confirmar, y verificar que el ciclo completo funciona: propuesta generada, ejecutada, respondida, capacidad guardada `en_observacion`. | WhatsApp real, tenant de prueba |
 | **Prueba** | Repetir una pregunta parecida (otra redacción) y confirmar que reutiliza la capacidad recién creada sin volver a diseñarla — este es el punto que más nos costó definir en el diseño, es el que más vale la pena validar primero con datos reales. | WhatsApp real |
+| **[NUEVO] Prueba — comportamiento del agente, prioridad alta desde el arranque** | Antes de dar la Fase 4 por buena, provocar a propósito los dos casos que más preocupan de un sistema que decide solo: (a) responder algo ambiguo dos veces seguidas a una confirmación y verificar que el sistema corta el bucle en vez de repetir la misma pregunta indefinidamente (`main.py::MAX_INTENTOS_AMBIGUOS`, corregido y con pruebas offline el 2026-08-11 — esto es la primera vez que se prueba con Claude/WhatsApp reales, no solo simulados); (b) confirmar que la capacidad que se auto-promovió aparece en `admin_cli.py listar_nuevas` y que `revisar <id> aprobar\|rechazar` funciona contra la base real. | WhatsApp real + `admin_cli.py` contra el servidor |
+| **Verificar `admin_cli.py listar_nuevas`** | Cada capacidad nueva que se auto-promovió durante esta fase debe aparecer marcada `pendiente_notificacion_admin=true` — repasar al menos una manualmente (`revisar <id> aprobar`) para confirmar el flujo completo, no solo que la columna se llenó. | `admin_cli.py`, servidor real |
 
 ---
 
@@ -133,8 +149,8 @@ Además se corrigieron 3 inconsistencias entre esta documentación y el código 
 | Nivel | Qué | Cómo / dónde | Estado |
 |---|---|---|---|
 | **Datos** | Generar datos sintéticos coherentes para `tenant_002`...`tenant_005` (volumen moderado, distintas estructuras/fuentes). | `laboratorio-tenants/generar_datos.py` | ✅ Hecho, corrido y verificado |
-| **Integraciones** | Conector genérico CSV/XLSX → `entities`/`events` → `tenant_data_dictionary`, con mapeo manual o automático (Sonnet). | `laboratorio-tenants/ingesta.py` | ✅ Escrito, 8 pruebas de la parte pura — **sin probar contra Postgres/Claude reales** |
-| **Datos** | **Corregir el modelo de `pedido`**: hoy está mapeado como evento (`tenant_003`), pero la acción controlada de Fase 6 (cambiar prioridad) necesita que sea entidad — ver `docs/11` sección 5.1. | `laboratorio-tenants/ingesta.py`, mapeo de `tenant_003` | ❌ Pendiente — bloquea la acción de Fase 6 si no se resuelve antes |
+| **Integraciones** | Conector genérico CSV/XLSX → `raw_ingestions` (Bronze, agregado 2026-08-11) → `entities`/`events` → `tenant_data_dictionary`, con mapeo manual o automático (Sonnet). | `laboratorio-tenants/ingesta.py` | ✅ Escrito, 10 pruebas de la parte pura — **sin probar contra Postgres/Claude reales** |
+| **Datos** | **Corregir el modelo de `pedido`**: mapeado como evento (`tenant_003`), pero la acción controlada de Fase 6 (cambiar prioridad) necesita que sea entidad — ver `docs/11` sección 5.1. | `laboratorio-tenants/ingesta.py`, mapeo de `tenant_003` | ✅ **Corregido 2026-08-11** — `pedido` ahora es `entity_type='pedido'`, con prueba automatizada. Ya no bloquea la Fase 6. |
 | **Datos** | Crear las filas de `tenants` para los 4 de laboratorio y correr `ingesta.py` contra Postgres real. | Servidor — **Daniel** | ⏳ Pendiente (Fase 3-4 primero) |
 | **Prueba** | Confirmar aislamiento básico: cada tenant solo ve sus propios datos/capacidades. | Consultas directas + pruebas automatizadas de aislamiento | ⏳ Pendiente (Fase 6) |
 
@@ -142,7 +158,7 @@ Además se corrigieron 3 inconsistencias entre esta documentación y el código 
 
 ## Fase 6 — Alimentación diaria, golden set, acción controlada
 
-**Responsable: mixto** — `simular_dia.py` ya está hecho (nosotros, local). Escribir el golden set lo hacemos nosotros; **correrlo contra el servidor real, y construir/probar la acción de escritura, es de Daniel** (necesita Postgres real y, para la acción, decidir primero lo del modelo de `pedido` de arriba).
+**Responsable: mixto** — `simular_dia.py` ya está hecho (nosotros, local). Escribir el golden set lo hacemos nosotros; **correrlo contra el servidor real, y probar la acción de escritura contra datos reales, es de Daniel** (necesita Postgres real; la decisión de modelo de `pedido` y la operación `"actualizar"` del motor ya están resueltas y escritas — ver la auditoría del 2026-08-11 arriba — lo que falta acá es aplicarlo y probarlo contra infraestructura real, no diseñarlo).
 
 **Alcance — incluye**: simular varios días de datos nuevos llegando, un conjunto de preguntas con respuesta esperada corriendo como prueba automática, una sola acción de escritura real (cambiar prioridad de un pedido) con permisos, y pruebas explícitas de que un tenant nunca ve datos de otro.
 **Alcance — NO incluye**: cualquier acción sobre un sistema externo real (todo queda dentro de nuestra propia base de datos), y no se construyen más acciones que esa una — es para probar el patrón, no para cubrir todos los casos de uso de acciones.
@@ -151,8 +167,8 @@ Además se corrigieron 3 inconsistencias entre esta documentación y el código 
 |---|---|---|
 | **Flujo** | `simular_dia.py` — comprime N días de evolución de datos en una corrida. | Script local, apunta al servidor de prueba |
 | **Flujo** | Automatizar la cadena `simular_dia.py` → `ingesta.py` corriendo sola cada día (idea de sesión 2026-08-11) — para poder preguntar "qué pasó" y tener una respuesta real, no solo archivos locales creciendo. Necesita una base de datos real a la cual apuntar (mínimo la de desarrollo de la Fase 2) antes de tener sentido armarla. | Job programado (`schedule`), pendiente de configurar cuando exista destino |
-| **Flujo** | Golden set por tenant — mensajes con resultado esperado (intención, parámetros, capacidad), corrido como regresión automatizada. | `pytest`, nuevo archivo |
-| **Flujo** | Al menos una acción controlada (`tipo_ejecucion='accion'`, ej. prioridad de un pedido en `tenant_003`), con verificación de `rol_minimo`. | Nueva capacidad + tabla `pedidos` en `tenant_003` |
+| **Flujo** | Golden set por tenant — mensajes con resultado esperado (intención, parámetros, capacidad), corrido como regresión automatizada. **Depende de que el nodo 11 de n8n ya esté guardando `trace`/`intent` (Fase 3)** — sin eso no hay contra qué comparar el resultado esperado. | `pytest`, nuevo archivo |
+| **Flujo** | Al menos una acción controlada (`tipo_ejecucion='accion'`, cambiar `attributes.prioridad` de un pedido en `tenant_003`) — el motor y la verificación de `rol_minimo` ya están escritos (`motor_ejecucion.py` operación `"actualizar"`, corregido 2026-08-11); lo que falta es crear la capacidad real (fila en `capacidades`, `origen='humano'`, igual que las 5 originales de retail) y probarla contra Postgres/WhatsApp reales. | Nueva capacidad (seed manual, no generada por Sonnet — ver `docs/16` sección C.4) contra `tenant_003` ya cargado |
 | **Prueba** | Casos de error deliberados: pedir algo ambiguo, intentar confundir tenants, verificar que el sistema no inventa números cuando falta un dato. | Golden set + pruebas manuales dirigidas |
 
 ---

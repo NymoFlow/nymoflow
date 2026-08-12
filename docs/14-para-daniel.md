@@ -2,6 +2,15 @@
 
 > Versión actualizada (2026-08-11, tarde). Escrito para que puedas decidir sin tener que leer toda la sesión de diseño — si en algún punto falta contexto, preguntame directamente, es mejor eso que asumir.
 
+## Actualización (2026-08-11, misma noche) — una auditoría encontró 2 gaps reales, ya corregidos en código
+
+Se revisó todo lo de arriba contra la arquitectura que habíamos definido originalmente (documento completo: `docs/16-revision-arquitectura-mvp.md`). Encontró 2 problemas que valía la pena arreglar antes de que llegaran al servidor, y de paso resolvió 2 pendientes que ya estaban anotados. **Nada de esto cambia el reparto — sigue siendo tu parte cuando llegue a Fase 3, solo que ahora hay 2 cosas más específicas que hacer en esa fase, no genéricas:**
+
+1. **El admin no se enteraba de las capacidades nuevas.** Una solicitud de cliente se ejecutaba y se activaba sola, sin que vos (o quien sea admin) pudiera revisarla nunca. Corregido: se sigue respondiendo al cliente al instante (eso no cambió), pero la capacidad queda marcada y aparece con `python admin_cli.py listar_nuevas` — para aprobarla o rechazarla después, sin bloquear nada.
+2. **Riesgo real de que el bot quede repitiendo lo mismo.** Si un cliente responde algo ambiguo a una confirmación, el sistema se lo pregunta de nuevo — pero si el cliente en realidad ya había cambiado de tema, antes esto podía repetirse hasta 30 minutos seguidos (se sentía como que el bot "se quedó pegado"). Corregido: después de 2 respuestas ambiguas seguidas, el sistema abandona la pregunta vieja y entiende el mensaje actual de cero.
+3. Se resolvió la decisión pendiente de `pedido` (evento → entidad) y se agregó al motor la única operación de escritura que faltaba para la acción controlada de la Fase 6 — ya no bloquea nada.
+4. **Lo único que de verdad necesita que vos lo hagas, además de lo que ya sabías**: cuando llegue la Fase 3, además de aplicar la migración 002, aplicar también la nueva `migraciones/003_revision_y_permisos.sql`, y actualizar el nodo 11 de n8n para que el `INSERT` guarde también `trace`/`intent`/`entity_id`/`tipo_tarea` (el servicio ya los devuelve, el nodo todavía no los guarda). El detalle completo, con las 45 pruebas locales que corrieron sobre esto, está en `docs/13` (secciones de Fase 1 y Fase 3) y `docs/16`.
+
 ## En una frase
 
 El piloto deja de depender de que nosotros programemos cada fórmula nueva a mano. El sistema va a poder construir sus propias capacidades a partir de lo que los clientes le pidan — con un motor de ejecución seguro por debajo, que nunca ejecuta código libre. Eso cambia bastante lo que hay *dentro* del servicio de razonamiento, pero **no cambia nada de lo que ya construiste en n8n**.
