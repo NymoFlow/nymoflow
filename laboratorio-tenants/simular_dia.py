@@ -1,13 +1,21 @@
 """Simula la llegada de datos nuevos día a día, para cada tenant de
-laboratorio — comprime N días de evolución en una sola corrida.
+laboratorio — agrega un día real de datos a la vez.
 
 Ver docs/13-plan-de-trabajo-mvp.md Fase 6. No reemplaza generar_datos.py
 (esa es la carga inicial, una sola vez) — este script se corre después,
 tantas veces como "días" se quieran simular, y cada corrida AGREGA filas
 nuevas a los archivos que ya existen (ventas/pedidos/movimientos nuevos),
-nunca borra ni reescribe lo anterior.
+nunca borra ni reescribe lo anterior. Usa la misma popularidad desigual,
+patrón semanal y ruido de captura (campos vacíos, devoluciones,
+cancelaciones) que `generar_datos.py` — un día simulado no debería verse
+más limpio que la carga inicial.
 
-Uso:
+Cada función recibe la fecha exacta a simular (no un offset relativo a
+"hoy") — así `sincronizar_diario.py` puede desatrasar varios días de
+calendario reales (si el PC estuvo apagado) pasando cada fecha
+puntual, y este script no necesita saber nada de eso.
+
+Uso manual (para pruebas — simula días futuros a partir de hoy):
     python simular_dia.py --tenant tenant_002               # simula 1 día
     python simular_dia.py --tenant tenant_003 --dias 5       # simula 5 días seguidos
     python simular_dia.py --todos --dias 3                   # los 4 tenants, 3 días cada uno
@@ -17,96 +25,124 @@ cambió" entre un día y el siguiente, tal como se pidió en el diseño).
 """
 
 import argparse
-import csv
 import random
 from datetime import date, timedelta
 from pathlib import Path
 
 import pandas as pd
 
+from datos_comunes import (
+    SERVICIOS,
+    con_probabilidad,
+    nombre_persona,
+    pesos_pareto,
+    quizas_vacio,
+    variar_texto,
+)
+
 RAIZ = Path(__file__).parent
 
-NOMBRES_PRODUCTO = ["Gaseosa", "Jabón", "Papas", "Leche", "Arroz", "Aceite", "Galletas", "Detergente", "Café", "Azúcar", "Pasta", "Atún", "Cereal", "Yogurt", "Agua"]
-MARCAS = ["A", "B", "C", "Premium", "Clásico"]
-NOMBRES = ["Ana", "Carlos", "María", "Luis", "Sofía", "Jorge", "Laura", "Pedro", "Camila", "Andrés"]
-APELLIDOS = ["Gómez", "Rodríguez", "Martínez", "López", "García", "Pérez"]
-SERVICIOS = ["Corte de cabello", "Manicure", "Masaje", "Depilación", "Tinte", "Peinado"]
 
-
-def dia_simulado(offset: int) -> str:
-    return (date.today() + timedelta(days=offset)).isoformat()
-
-
-def simular_tenant_002(offset: int) -> int:
+def simular_tenant_002(fecha: date) -> int:
     carpeta = RAIZ / "tenant_002"
     productos = pd.read_excel(carpeta / "productos.xlsx").to_dict("records")
     ventas = pd.read_excel(carpeta / "ventas.xlsx")
 
+    volumen = random.randint(35, 55) if fecha.weekday() in (5, 6) else random.randint(15, 30)
+    pesos = pesos_pareto(len(productos))
     nuevas = []
-    for _ in range(random.randint(8, 20)):
-        producto = random.choice(productos)
-        cantidad = random.randint(1, 6)
+    for _ in range(volumen):
+        producto = random.choices(productos, weights=pesos, k=1)[0]
+        es_devolucion = con_probabilidad(0.015)
+        cantidad = -random.randint(1, 3) if es_devolucion else random.randint(1, 6)
         nuevas.append({
-            "Fecha": dia_simulado(offset), "Producto": producto["Nombre"], "SKU": producto["SKU"],
-            "Cantidad": cantidad, "Total": round(cantidad * producto["PrecioUnitario"], -1),
+            "Fecha": fecha.isoformat(),
+            "Producto": quizas_vacio(variar_texto(producto["Nombre"]), p=0.01),
+            "SKU": quizas_vacio(producto["SKU"], p=0.015),
+            "Cantidad": cantidad,
+            "Total": round(cantidad * producto["PrecioUnitario"], -1),
         })
 
     pd.concat([ventas, pd.DataFrame(nuevas)], ignore_index=True).to_excel(carpeta / "ventas.xlsx", index=False)
     return len(nuevas)
 
 
-def simular_tenant_003(offset: int) -> int:
+def simular_tenant_003(fecha: date) -> int:
     carpeta = RAIZ / "tenant_003"
     pedidos = pd.read_csv(carpeta / "pedidos.csv")
     productos = pedidos["producto"].unique().tolist()
     siguiente_id = len(pedidos) + 1
 
+    volumen = random.randint(3, 10) if fecha.weekday() >= 5 else random.randint(12, 25)
+    pesos = pesos_pareto(len(productos))
     nuevas = []
-    for i in range(random.randint(5, 15)):
+    for i in range(volumen):
+        producto = random.choices(productos, weights=pesos, k=1)[0]
+        cantidad = random.randint(1, 20)
+        prioridad_alta = cantidad > 14 and con_probabilidad(0.6)
         nuevas.append({
             "pedido_id": f"PED-{siguiente_id + i:05d}",
-            "cliente": f"{random.choice(NOMBRES)} {random.choice(APELLIDOS)}",
-            "fecha": dia_simulado(offset),
-            "producto": random.choice(productos),
-            "cantidad": random.randint(1, 20),
+            "cliente": quizas_vacio(nombre_persona(), p=0.03),
+            "fecha": fecha.isoformat(),
+            "producto": producto,
+            "cantidad": cantidad,
             "estado": random.choice(["pendiente", "en_transito"]),  # los nuevos siempre arrancan sin entregar
-            "prioridad": random.choice(["normal", "normal", "normal", "alta"]),
+            "prioridad": "alta" if prioridad_alta else "normal",
         })
 
     pd.concat([pedidos, pd.DataFrame(nuevas)], ignore_index=True).to_csv(carpeta / "pedidos.csv", index=False)
     return len(nuevas)
 
 
-def simular_tenant_004(offset: int) -> int:
+def simular_tenant_004(fecha: date) -> int:
     carpeta = RAIZ / "tenant_004"
     clientes = pd.read_csv(carpeta / "clientes.csv").to_dict("records")
     ventas = pd.read_excel(carpeta / "ventas.xlsx")
 
+    volumen = random.randint(14, 24) if fecha.weekday() in (4, 5) else random.randint(5, 12)
+    pesos = pesos_pareto(len(SERVICIOS))
     nuevas = []
-    for _ in range(random.randint(6, 16)):
+    for _ in range(volumen):
         cliente = random.choice(clientes)
+        estado = random.choices(["completado", "cancelado", "no_show"], weights=[0.88, 0.08, 0.04], k=1)[0]
         nuevas.append({
-            "Fecha": dia_simulado(offset), "Cliente": cliente["nombre"], "ClienteID": cliente["cliente_id"],
-            "Servicio": random.choice(SERVICIOS), "Valor": round(random.uniform(15000, 120000), -3),
+            "Fecha": fecha.isoformat(),
+            "Cliente": cliente["nombre"],
+            "ClienteID": cliente["cliente_id"],
+            "Servicio": random.choices(SERVICIOS, weights=pesos, k=1)[0],
+            "Valor": round(random.uniform(15000, 120000), -3) if estado != "no_show" else 0,
+            "Estado": estado,
         })
 
     pd.concat([ventas, pd.DataFrame(nuevas)], ignore_index=True).to_excel(carpeta / "ventas.xlsx", index=False)
     return len(nuevas)
 
 
-def simular_tenant_005(offset: int) -> int:
+def simular_tenant_005(fecha: date) -> int:
     carpeta = RAIZ / "tenant_005"
     movimientos = pd.read_csv(carpeta / "ERP_export.csv")
     articulos = movimientos[["COD_ART", "DESC_ART"]].drop_duplicates().to_dict("records")
 
+    volumen = random.randint(3, 8) if fecha.weekday() >= 5 else random.randint(8, 16)
+    pesos = pesos_pareto(len(articulos))
+    tipos_vta = ["VTA", "VTA", "vta", "Vta", "VTA"]
+    tipos_dev = ["DEV", "dev", "Dev"]
     nuevas = []
-    for _ in range(random.randint(6, 15)):
-        articulo = random.choice(articulos)
+    for _ in range(volumen):
+        articulo = random.choices(articulos, weights=pesos, k=1)[0]
+        es_devolucion = con_probabilidad(0.08)
+        importe = round(random.uniform(5000, 80000), 0)
+        if es_devolucion:
+            importe = -importe
+        elif con_probabilidad(0.01):
+            importe = 0
         nuevas.append({
-            "COD_ART": articulo["COD_ART"], "DESC_ART": articulo["DESC_ART"],
-            "FEC_MOV": (date.today() + timedelta(days=offset)).strftime("%d/%m/%Y"),
-            "CANT": random.randint(1, 15), "IMPORTE": round(random.uniform(5000, 80000), 0),
-            "TIPO_MOV": random.choice(["VTA", "VTA", "VTA", "DEV"]),
+            "COD_ART": articulo["COD_ART"],
+            "DESC_ART": quizas_vacio(articulo["DESC_ART"], p=0.02),
+            "FEC_MOV": quizas_vacio(fecha.strftime("%d/%m/%Y"), p=0.015),
+            "CANT": random.randint(1, 15),
+            "IMPORTE": importe,
+            "TIPO_MOV": random.choice(tipos_dev if es_devolucion else tipos_vta),
         })
 
     pd.concat([movimientos, pd.DataFrame(nuevas)], ignore_index=True).to_csv(carpeta / "ERP_export.csv", index=False)
@@ -135,9 +171,10 @@ def main() -> None:
 
     for tenant in tenants:
         print(f"\n{tenant}:")
-        for dia in range(1, args.dias + 1):
-            agregadas = SIMULADORES[tenant](offset=dia)
-            print(f"  día +{dia} ({dia_simulado(dia)}): {agregadas} filas nuevas")
+        for offset in range(1, args.dias + 1):
+            fecha = date.today() + timedelta(days=offset)
+            agregadas = SIMULADORES[tenant](fecha)
+            print(f"  día +{offset} ({fecha.isoformat()}): {agregadas} filas nuevas")
 
 
 if __name__ == "__main__":
