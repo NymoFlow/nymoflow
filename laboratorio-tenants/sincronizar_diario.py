@@ -25,6 +25,7 @@ import subprocess
 from datetime import date, timedelta
 from pathlib import Path
 
+import drive_upload
 from simular_dia import SIMULADORES
 
 CARPETA = Path(__file__).parent
@@ -77,6 +78,13 @@ def main() -> None:
             agregadas = simulador(fecha)
             _log(f"  {tenant} {fecha.isoformat()}: {agregadas} filas nuevas")
         MARCA.write_text(fecha.isoformat())
+
+    try:
+        subidos = drive_upload.subir_datos_tenants()
+        for item in subidos:
+            _log(f"  Drive: {item}")
+    except Exception as error:
+        _log(f"Drive FALLÓ (sigue con git de todas formas): {error}")
 
     _git(
         "add",
