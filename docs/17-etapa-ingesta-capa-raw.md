@@ -1,84 +1,60 @@
-# Etapa: Integración y capa raw (Bronze)
+# Etapa: Ingesta → Raw
 
 > Documento interno. No usar este lenguaje frente al cliente — ver `reglas-de-escritura.md`.
->
-> Alcance de esta etapa: integración con la fuente, copiado del dato a la capa raw, organización del almacenamiento (bases de datos, esquemas, archivos), y la orquestación para que el copiado se repita solo después de la implementación inicial (manual, cobrada, por cliente). No toca el servicio de razonamiento/IA — eso ya está resuelto aparte en `docs/10` a `docs/13`, salvo el punto de Gold precalculado (sección 6), que sí lo toca directamente y hay que coordinar con esos documentos antes de construirlo.
-> Complemento técnico: `docs/18-runbook-capa-raw-daniel.md` trae los comandos paso a paso. Este documento es el qué y el por qué.
 
-## Qué existe hoy vs. qué es nuevo
+## Objetivo
 
-- **Ya existe, probado en local, no desplegado**: `laboratorio-tenants/ingesta.py` inserta cada fila de un Excel/CSV en `raw_ingestions` (Bronze) y normaliza a `entities`/`events` (Silver) — hoy todo en una sola base (`nymoflow`), sin separar por capa ni por cliente a nivel de base de datos.
-- **Nuevo, cero código todavía**: separar en 4 bases de datos por capa, con un esquema por cliente dentro de cada una; guardar el archivo original en Backblaze B2; materializar Gold en vez de calcularlo al vuelo.
+Llevar los datos del cliente a nuestra base de datos, tal cual llegan, sin interpretarlos. Lo que pasa con ese dato después de que queda en Raw no es parte de este documento.
 
-## 1. Separación — 2 ejes, cada uno con el mecanismo que le corresponde
+## Arquitectura
 
-No es "separar por capa **o** separar por cliente" — son dos preguntas distintas, y cada una tiene una respuesta distinta en Postgres:
+```
+Cliente → Fuentes → Ingesta → Raw (PostgreSQL, un esquema por cliente)
+```
 
-- **¿Qué necesita cruzarse en una sola consulta SQL?** Solo `entities` con `events`, dentro de Silver — eso es lo único que de verdad tiene que vivir en la misma base de datos, accesible en un solo JOIN. Bronze→Silver y Silver→Gold nunca se cruzan por SQL, pasan por un **proceso** que lee de un lado y escribe del otro (ver sección 3) — así que no pasa nada si viven en bases separadas.
-- **¿Qué necesita aislamiento fuerte, del tipo que ni un bug de código puede cruzar?** Los clientes entre sí. Dos clientes nunca necesitan un JOIN entre ellos (la única excepción, consultas de admin agregadas entre todos, se resuelve aparte, sección 5).
+Esto es todo el flujo que cubre este documento — no hay una segunda línea que mencionar acá.
 
-Por eso: **base de datos por capa, esquema por cliente dentro de cada una.** Es el equivalente real, en Postgres, de lo que en BigQuery sería un proyecto (la base de datos, límite duro, sin JOIN entre bases) conteniendo datasets (el esquema, límite organizativo, todo cruzable dentro de la misma base).
+## Postgres
 
-## 2. Estructura
+Una sola base (`nymoflow`), un esquema por cliente (`tienda_prueba`, y el que siga). Nada de bases separadas por capa — se intentó y se descartó por complejidad innecesaria.
 
-4 bases de datos nuevas en el mismo servidor Postgres (además de `flow`, que sigue siendo exclusiva de n8n):
+## Cómo se integra cada tipo de fuente
 
-| Base de datos | Qué guarda | Esquemas adentro |
+No hay un conector genérico — cada TIPO de fuente se resuelve distinto (Drive, correo, un ERP en particular). Dentro de un mismo tipo, es **un solo script/workflow, parametrizado por cliente** — no un script nuevo por cada cliente que use esa misma fuente. Ej.: si 5 clientes distintos entregan sus datos por Drive, es 1 script/workflow de "conector Drive" que se reutiliza 5 veces, cada vez apuntado a la carpeta de ese cliente — no 5 scripts distintos.
+
+Dos ramas, según si la fuente tiene API propia o no:
+
+| Fuente | Mecanismo a buscar | Rama |
 |---|---|---|
-| `nymoflow_bronze` | Aterrizaje crudo | Uno por cliente (`tienda_prueba`, `finca_colonial`, ...) — cada uno con su `raw_ingestions` |
-| `nymoflow_silver` | Modelo canónico (`entities`/`events`/`entity_relations`) | Uno por cliente — `entities` y `events` del mismo esquema, para que el JOIN siga siendo una sola consulta |
-| `nymoflow_gold` | Métricas precalculadas (nuevo, sección 6) | Uno por cliente |
-| `nymoflow_core` | Plataforma: usuarios, integraciones, conversación, solicitudes | Uno por cliente para lo propio de cada uno (`tenant_users`, `source_mappings`, `tenant_integrations`, `conversations`, `solicitudes_pendientes`); un esquema `compartido` para lo que es genuinamente cruzado (ver sección 4) |
+| ERP/CRM con API (Siigo, Alegra, etc.) | Su API, si la tiene expuesta — confirmar caso por caso | **Rama 1** — directo a Postgres |
+| Google Drive | API de Google Drive (OAuth) | **Rama 2** — pasa por archivo |
+| Correo (Gmail/Outlook) | API del proveedor (distinta según cuál sea) | **Rama 2** — pasa por archivo |
 
-**Nombre del esquema de cada cliente**: no usar el UUID de `tenant_id` tal cual (ilegible para depurar) — se agrega una columna `tenants.slug` (texto corto, ej. `tienda_prueba`), y ese slug es el nombre del esquema en las 4 bases. Se define una vez, en el onboarding, y no cambia.
+**Rama 1 — la fuente ya devuelve datos estructurados**: un script Python llama la API y escribe directo en `raw_ingestions`, en el esquema del cliente. No hay archivo de por medio. Hoy no hay ningún cliente real conectado así todavía — se construye el primer caso cuando aparezca (Siigo/Alegra/DIAN, ya identificados en `docs/06`), con este mismo patrón.
 
-## 3. Los "procesos" entre capas
+**Rama 2 — la fuente entrega archivos (Excel, PDF, foto)** — 2 procesos separados:
+1. **Copia** — trae el archivo tal cual, sin abrirlo, a un bucket (Backblaze B2 — ya está contratado para los backups de Postgres, se reutiliza, no se suma otro proveedor).
+2. **Carga** — otro proceso, aparte, que toma lo que ya está en el bucket y mete su contenido en `raw_ingestions`. Ya existe: `laboratorio-tenants/ingesta.py`. Le falta la parte de copiar el original al bucket (hoy solo lee y descarta el archivo).
 
-- **Bronze → Silver**: ya existe como código (`_aterrizar_crudo` + normalización de `ingesta.py`), ahora conectándose a dos bases distintas en vez de una. Se dispara apenas llega un archivo nuevo (ver orquestación, sección 7).
-- **Silver → Gold**: nuevo (sección 6) — se dispara apenas Silver se actualiza para ese cliente, no en un batch nocturno, para que la respuesta por WhatsApp siga siendo tan fresca como hoy.
+**Nota honesta sobre el estado real de `ingesta.py`**: hoy esa función no se detiene en Raw — después de aterrizar el crudo, en el mismo paso, ya normaliza y escribe en `entities`/`events` (eso es Silver, la siguiente etapa). No se separa ese código ahora mismo — se usa tal cual existe — pero hay que saber que ese script hace más de lo que a esta etapa le toca. Se limpia cuando se aborde Silver de verdad.
 
-Ninguno de los dos procesos hace un JOIN cruzando bases — cada uno abre su propia conexión a la base de origen, lee, y escribe a la base de destino. Esto ya es, en esencia, lo mismo que hace hoy `ingesta.py` (lee el archivo, escribe a Postgres) — solo que ahora "leer" y "escribir" apuntan a bases distintas.
+## Quién orquesta, y cada cuánto
 
-## 4. Lo que es genuinamente compartido (no le pertenece a un cliente)
+n8n. Cada fuente tiene un trigger (el nodo de Drive sondeando una carpeta, un cron para una API) que corre cada cierto tiempo — no en vivo, no hace falta. La cadencia es un dato que se define y se le comunica al cliente ("se actualiza una vez al día" / "dos veces al día"), no algo escondido.
 
-Dos cosas no pueden vivir dentro del esquema de un cliente porque no son de un cliente:
+## Tarea concreta para arrancar: datos de prueba
 
-- **El registro de clientes** (`tenants`) — es la lista de todos, no puede estar adentro del esquema de ninguno de ellos. Vive en `nymoflow_core.compartido.tenants`.
-- **El catálogo de fórmulas por rubro** (`capacidades`/`catalogo_formulas`) — se comparte entre todos los clientes del mismo rubro a propósito (`docs/06` sección 9.1). Vive en `nymoflow_core.compartido.catalogo_formulas`.
+Antes de conectar un cliente real, probar el flujo completo (rama 2, archivos) con las 4 empresas dummy de `laboratorio-tenants/perfiles.json`: `tenant_002` (Minimercado La Colonial, retail), `tenant_003` (Transportes El Dorado, logística), `tenant_004` (Spa & Estética Bella Vida, servicios), `tenant_005` (Comercializadora San José, retail con export de ERP desordenado).
 
-## 5. La pregunta de admin entre todos los clientes
+1. **Sergio**: script que genera datos ficticios diarios para cada empresa dummy (ya existe la base, `laboratorio-tenants/simular_dia.py`) y los sube a una carpeta de Google Drive por empresa — en vez de escribir directo a Postgres como hace hoy.
+2. **Daniel**: implementa la integración de Drive apuntada a esas 4 carpetas — un solo workflow reutilizado (4 triggers, uno por carpeta, mismo procesamiento después), no 4 workflows distintos. Es la primera fuente real que se construye, sirve de plantilla para las que sigan.
 
-"NymoFlow como tenant cero" (`docs/06` sección 11) necesita ver el gasto de todos los clientes a la vez — con esta estructura, esa consulta ya no es un `WHERE` dentro de una tabla compartida, es un **proceso que recorre el esquema de cada cliente en `nymoflow_core`** y suma. Es el costo real y esperado de este diseño — se resuelve con un script que itera los esquemas (mismo patrón que las migraciones, sección siguiente), no con una consulta SQL simple. Vale la pena pagarlo por la garantía que da a cambio.
+Con esto se prueba el flujo entero (Drive → bucket → `ingesta.py` → Postgres) sin depender de un cliente pagado. La rama 1 (API directa) no tiene todavía un caso real que probar — se prueba cuando aparezca el primer cliente con un ERP conectado.
 
-## 6. Gold pasa de "calculado al vuelo" a "precalculado" — cambio real, no solo de almacenamiento
+## Qué falta
 
-Hoy (`docs/06` sección 9.1, `servicio-razonamiento/motor_ejecucion.py`) Gold no es una tabla — es un cálculo en Python que corre cada vez que llega una pregunta. Con Gold como base de datos aparte, pasa a ser una **tabla precalculada**, llenada por el proceso Silver→Gold apenas hay datos nuevos (no una vez al día — inmediatamente después, para no perder frescura). El servicio de razonamiento pasa de "calcular la métrica" a "leer la métrica ya calculada". Esto es un cambio de fondo en `motor_ejecucion.py`, no solo de dónde vive el dato — coordinarlo con quien esté trabajando `docs/11`-`docs/13` antes de construirlo, para no chocar con lo que ya está hecho ahí.
-
-## 7. El resto de la etapa (sin cambios de fondo respecto a la versión anterior de este documento)
-
-- **Archivo original**: se copia tal cual a Backblaze B2 (no se transforma el formato), con ruta `{cliente}/{fuente}/{año-mes}/archivo`. El contenido interpretado, aparte, como fila en Bronze.
-- **Fotos**: se reduce tamaño antes de mandarlas a Claude (nodo "Edit Image" de n8n); el original se sube sin tocar.
-- **PDF**: sin transformar, Claude lo lee directo.
-- **Excel/CSV**: ya resuelto (mapeo de columnas guardado, `source_mappings`).
-- **Orquestación (ejemplo Drive)**: onboarding manual una vez (OAuth, vía `tenant_integrations`), después automático con el nodo "Google Drive Trigger" de n8n sondeando cada ~15 min. Mismo patrón para cualquier fuente tipo archivo; para APIs, el trigger es un cron.
-
-## Nota sobre Row-Level Security (versión anterior de este documento)
-
-Con esta estructura, RLS deja de hacer falta como mecanismo principal — el aislamiento ya lo da la base de datos separada, una garantía más fuerte que una política de fila. Las tablas compartidas (`compartido.tenants`, `compartido.catalogo_formulas`) tampoco necesitan RLS — no filtran por tenant, son leídas por todos a propósito; lo que necesitan es control de permisos normal (`GRANT`/`REVOKE`: solo el rol de administración puede escribir en `tenants`, por ejemplo), no políticas de fila.
-
-## Herramientas — veredicto
-
-Sigue alcanzando con lo mismo: Postgres + n8n self-hosted + Backblaze B2 + API de Claude. Lo único nuevo operativamente es que las migraciones y la creación de un cliente nuevo ya no son "una vez" — se repiten 4 veces (una por base) por cada cliente, así que **tienen que estar scripteadas desde el día uno**, no hechas a mano — ver `docs/18`.
-
-## Qué falta para cerrar esta etapa
-
-- [ ] Crear las 4 bases de datos + script de aprovisionamiento de un cliente nuevo (runbook, pasos 1-3)
-- [ ] Migrar el cliente de prueba actual a la nueva estructura (runbook, paso 4)
-- [ ] Bucket en Backblaze B2 + `ingesta.py` subiendo el archivo original (runbook, pasos 5-6)
-- [ ] Definir con quien trabaje `docs/11`-`docs/13` cómo cambia `motor_ejecucion.py` al pasar Gold de calculado a precalculado (sección 6) — **bloqueante antes de construir el proceso Silver→Gold**
-- [ ] Flujo real de Drive Trigger en n8n para el primer cliente con esa fuente
-- [ ] Agente diario que alimenta Drive con datos simulados de los tenants de laboratorio (runbook, paso 7) — prueba continua del flujo completo + cierra el pendiente de `docs/13` Fase 6
-
-## Siguiente etapa (aparte, todavía no documentada en detalle)
-
-Conectores específicos por cada fuente nueva (correo, ERP/CRM reales) y la rama de fotos/PDF desde WhatsApp en vivo.
+- [ ] Bucket B2 + credenciales
+- [ ] `ingesta.py`: agregar el paso de copia al bucket (hoy solo hace la carga)
+- [ ] Columna `slug` en `tenants` (falta hoy — necesaria para que el sistema sepa a qué esquema de Postgres corresponde cada `tenant_id`)
+- [ ] 5 esquemas (Tienda de Prueba + los 4 dummies) — el de Tienda de Prueba con sus datos movidos, los dummies vacíos (`docs/18`)
+- [ ] Integración de Drive (Daniel) + generador de datos dummy (Sergio) — tarea de arriba
