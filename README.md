@@ -73,6 +73,8 @@ Este README es el único índice de documentación estratégica — no hay otro 
 - [docs/14-para-daniel.md](./docs/14-para-daniel.md) — resumen del rediseño de capacidades para decisión de Daniel
 - [docs/15-runbook-servidor-daniel.md](./docs/15-runbook-servidor-daniel.md) — pasos literales para aplicar el rediseño al servidor real
 - [docs/16-revision-arquitectura-mvp.md](./docs/16-revision-arquitectura-mvp.md) — auditoría: arquitectura definida vs. lo construido y probado — matriz de cumplimiento, GAP analysis, plan de 4 semanas
+- [docs/17-etapa-ingesta-capa-raw.md](./docs/17-etapa-ingesta-capa-raw.md) — arquitectura de la etapa de integración y capa raw (Bronze): base de datos por capa (bronze/silver/gold/core) + esquema por cliente dentro de cada una, qué pasa con cada tipo de documento, Gold precalculado, veredicto de herramientas
+- [docs/18-runbook-capa-raw-daniel.md](./docs/18-runbook-capa-raw-daniel.md) — pasos técnicos literales para construir lo de `docs/17`: crear las 4 bases, aprovisionar el cliente de prueba, migrar sus datos, bucket B2
 - [schema.sql](./schema.sql) — schema Postgres ejecutable, debe mantenerse igual a la sección 3 de `06-arquitectura-tecnica.md`
 - [BITACORA.md](./BITACORA.md) — log real de lo ejecutado en el servidor, sesión por sesión, con lo que sí quedó corriendo y lo que sigue pendiente
 
