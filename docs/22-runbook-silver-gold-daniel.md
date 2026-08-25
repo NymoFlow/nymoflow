@@ -1,7 +1,5 @@
 # Runbook — Silver → Gold y perfil del cliente (para quien tenga acceso SSH)
 
-> ⚠️ **EN REVISIÓN (2026-08-25)** — asume la arquitectura de 4 bases descartada en `docs/17`. Se reescribe cuando se retome esta etapa.
->
 > Complementa `docs/21-etapa-silver-gold.md`. **Siguiente etapa, no la actual** — depende de que `docs/20-runbook-bronze-silver-daniel.md` esté aplicado primero.
 
 ---

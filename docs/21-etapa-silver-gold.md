@@ -1,7 +1,5 @@
 # Etapa: Silver → Gold y el perfil del cliente
 
-> ⚠️ **EN REVISIÓN (2026-08-25)** — asume la arquitectura de 4 bases descartada en `docs/17`. Se reescribe cuando se retome esta etapa.
->
 > Documento interno. No usar este lenguaje frente al cliente — ver `reglas-de-escritura.md`.
 >
 > **Siguiente etapa, no la actual** — depende de que `docs/19-etapa-bronze-silver.md` esté cerrada primero (un dato tiene que poder llegar a Silver antes de que tenga sentido construir lo de acá). Este documento queda bocetado con el mismo nivel de detalle para no perder el diseño, pero no se empieza a construir hasta cerrar Bronze→Silver.
