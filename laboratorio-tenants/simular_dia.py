@@ -43,9 +43,12 @@ from datos_comunes import (
 RAIZ = Path(__file__).parent
 
 
-def simular_tenant_002(fecha: date) -> int:
+def simular_tenant_002(fecha: date) -> tuple[int, str]:
     carpeta = RAIZ / "tenant_002"
-    productos = pd.read_excel(carpeta / "productos.xlsx").to_dict("records")
+    # El catálogo real vive en "Hoja2" (ver generar_datos.py) — a diferencia
+    # de ingesta.py, que es lo que se está probando, este script sí necesita
+    # leer el catálogo de verdad para poder seguir generando ventas.
+    productos = pd.read_excel(carpeta / "productos.xlsx", sheet_name="Hoja2").to_dict("records")
     ventas = pd.read_excel(carpeta / "ventas.xlsx")
 
     volumen = random.randint(35, 55) if fecha.weekday() in (5, 6) else random.randint(15, 30)
@@ -64,10 +67,11 @@ def simular_tenant_002(fecha: date) -> int:
         })
 
     pd.concat([ventas, pd.DataFrame(nuevas)], ignore_index=True).to_excel(carpeta / "ventas.xlsx", index=False)
-    return len(nuevas)
+    devoluciones = sum(1 for v in nuevas if v["Cantidad"] < 0)
+    return len(nuevas), f"{len(nuevas)} ventas nuevas ({devoluciones} devoluciones)"
 
 
-def simular_tenant_003(fecha: date) -> int:
+def simular_tenant_003(fecha: date) -> tuple[int, str]:
     carpeta = RAIZ / "tenant_003"
     pedidos = pd.read_csv(carpeta / "pedidos.csv")
     productos = pedidos["producto"].unique().tolist()
@@ -91,10 +95,11 @@ def simular_tenant_003(fecha: date) -> int:
         })
 
     pd.concat([pedidos, pd.DataFrame(nuevas)], ignore_index=True).to_csv(carpeta / "pedidos.csv", index=False)
-    return len(nuevas)
+    alta = sum(1 for p in nuevas if p["prioridad"] == "alta")
+    return len(nuevas), f"{len(nuevas)} pedidos nuevos ({alta} con prioridad alta)"
 
 
-def simular_tenant_004(fecha: date) -> int:
+def simular_tenant_004(fecha: date) -> tuple[int, str]:
     carpeta = RAIZ / "tenant_004"
     clientes = pd.read_csv(carpeta / "clientes.csv").to_dict("records")
     ventas = pd.read_excel(carpeta / "ventas.xlsx")
@@ -115,13 +120,15 @@ def simular_tenant_004(fecha: date) -> int:
         })
 
     pd.concat([ventas, pd.DataFrame(nuevas)], ignore_index=True).to_excel(carpeta / "ventas.xlsx", index=False)
-    return len(nuevas)
+    cancelados = sum(1 for v in nuevas if v["Estado"] == "cancelado")
+    no_show = sum(1 for v in nuevas if v["Estado"] == "no_show")
+    return len(nuevas), f"{len(nuevas)} citas nuevas ({cancelados} canceladas, {no_show} no-show)"
 
 
 DIAS_ENTRE_CORTES_ERP = 14
 
 
-def simular_tenant_005(fecha: date) -> int:
+def simular_tenant_005(fecha: date) -> tuple[int, str]:
     """A diferencia de los otros 3, acá NO se agrega una fila por día — un
     ERP viejo de escritorio no sabe traer "solo lo nuevo desde la última
     vez". Alguien corre un export manual cada ~14 días, y ese export sale
@@ -133,7 +140,8 @@ def simular_tenant_005(fecha: date) -> int:
     ultimo_corte = date.fromisoformat(marca.read_text().strip())
 
     if (fecha - ultimo_corte).days < DIAS_ENTRE_CORTES_ERP:
-        return 0
+        dias_para_proximo = DIAS_ENTRE_CORTES_ERP - (fecha - ultimo_corte).days
+        return 0, f"sin corte hoy (próximo en ~{dias_para_proximo} días)"
 
     archivo_previo = sorted(carpeta.glob("ERP_export_*.csv"))[-1]
     articulos = pd.read_csv(archivo_previo)[["COD_ART", "DESC_ART"]].drop_duplicates().to_dict("records")
@@ -170,7 +178,8 @@ def simular_tenant_005(fecha: date) -> int:
     archivo_nuevo = carpeta / f"ERP_export_corte_{fecha.isoformat()}.csv"
     pd.DataFrame(nuevas).to_csv(archivo_nuevo, index=False)
     marca.write_text(fecha.isoformat())
-    return len(nuevas)
+    devoluciones = sum(1 for m in nuevas if m["TIPO_MOV"].strip().upper() == "DEV")
+    return len(nuevas), f"corte nuevo ({archivo_nuevo.name}): {len(nuevas)} movimientos ({devoluciones} devoluciones)"
 
 
 SIMULADORES = {
@@ -197,8 +206,8 @@ def main() -> None:
         print(f"\n{tenant}:")
         for offset in range(1, args.dias + 1):
             fecha = date.today() + timedelta(days=offset)
-            agregadas = SIMULADORES[tenant](fecha)
-            print(f"  día +{offset} ({fecha.isoformat()}): {agregadas} filas nuevas")
+            _, detalle = SIMULADORES[tenant](fecha)
+            print(f"  día +{offset} ({fecha.isoformat()}): {detalle}")
 
 
 if __name__ == "__main__":

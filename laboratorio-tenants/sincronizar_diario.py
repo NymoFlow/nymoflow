@@ -18,6 +18,13 @@ Primera corrida (sin `.ultima_ejecucion` todavía): asume que el último
 día cubierto fue ayer, para no generar de golpe meses de historial de
 una sola vez.
 
+Además de los archivos de datos, cada corrida le agrega una entrada a
+`RESUMEN.md` — un resumen en texto plano de qué pasó ese día en cada
+tenant (ventas, devoluciones, cancelados...). Sirve para saber "qué pasó
+hoy" sin depender de que exista una base de Postgres consumiendo estos
+archivos todavía — esa integración (Drive → `ingesta.py` → Postgres) es
+trabajo de Daniel, fuera del alcance de este script.
+
 Uso: python sincronizar_diario.py
 """
 
@@ -32,6 +39,14 @@ CARPETA = Path(__file__).parent
 RAIZ_REPO = CARPETA.parent
 MARCA = CARPETA / ".ultima_ejecucion"
 LOG = CARPETA / "sincronizar_diario.log"
+RESUMEN = CARPETA / "RESUMEN.md"
+
+NOMBRES_TENANT = {
+    "tenant_002": "Minimercado La Colonial",
+    "tenant_003": "Transportes El Dorado",
+    "tenant_004": "Spa & Estética Bella Vida",
+    "tenant_005": "Comercializadora San José",
+}
 
 
 def _log(mensaje: str) -> None:
@@ -73,10 +88,24 @@ def main() -> None:
 
     _git("pull", "--ff-only")
 
+    if not RESUMEN.exists():
+        RESUMEN.write_text(
+            "# Resumen diario del laboratorio\n\n"
+            "Qué pasó cada día en los 4 tenants dummy, en texto plano — sin "
+            "necesidad de abrir un Excel ni de que exista todavía una base de "
+            "Postgres consumiendo estos archivos (eso es integración de "
+            "Daniel, ver `docs/13`). Se genera solo, vía `sincronizar_diario.py`.\n"
+        )
+
     for fecha in dias:
+        lineas_resumen = [f"\n## {fecha.isoformat()}\n"]
         for tenant, simulador in SIMULADORES.items():
-            agregadas = simulador(fecha)
-            _log(f"  {tenant} {fecha.isoformat()}: {agregadas} filas nuevas")
+            _, detalle = simulador(fecha)
+            nombre = NOMBRES_TENANT[tenant]
+            _log(f"  {tenant} {fecha.isoformat()}: {detalle}")
+            lineas_resumen.append(f"- **{nombre}** (`{tenant}`): {detalle}\n")
+        with open(RESUMEN, "a", encoding="utf-8") as f:
+            f.writelines(lineas_resumen)
         MARCA.write_text(fecha.isoformat())
 
     try:
@@ -93,6 +122,7 @@ def main() -> None:
         "laboratorio-tenants/tenant_004",
         "laboratorio-tenants/tenant_005",
         "laboratorio-tenants/.ultima_ejecucion",
+        "laboratorio-tenants/RESUMEN.md",
     )
     sin_cambios = subprocess.run(
         ["git", "diff", "--cached", "--quiet"], cwd=RAIZ_REPO
