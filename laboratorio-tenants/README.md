@@ -50,28 +50,36 @@ físico). La agenda se lleva a mano o por WhatsApp mientras se atiende al
 cliente por teléfono — de ahí que el desorden se concentre en los datos de
 contacto (teléfonos mal anotados, el mismo cliente registrado dos veces con
 el nombre distinto), no en los servicios, que siempre son los mismos pocos.
-Pico viernes/sábado, como cualquier agenda de belleza real.
+Pico viernes/sábado, como cualquier agenda de belleza real. Y antes de que
+alguien pase la semana al Excel, existe `notas_agenda.txt` — texto suelto
+sin ninguna columna, exactamente como quedaría escrito en el momento.
 
 **`tenant_005` — Comercializadora San José** (retail/distribuidora, el caso
-"peor fuente de datos" a propósito). Es la única de las 4 sin nadie
-dedicado a los datos: alguien de sistemas o contabilidad corre, cada tanto,
-un reporte de un ERP de escritorio viejo que no sabe traer "solo lo nuevo
-desde la última vez" — por eso **no** manda un archivo que crece cada día
-como los otros tres. Manda un export nuevo, con nombre nuevo, cada ~2
-semanas (`ERP_export_carga_inicial_<fecha>.csv` la primera vez,
-`ERP_export_corte_<fecha>.csv` cada corte siguiente) y a veces el rango se
-solapa un par de días con el corte anterior, porque nadie lleva un control
-exacto de qué se exportó la vez pasada. Es también, a propósito, el más
-sucio en el contenido: columnas abreviadas, fecha `DD/MM/AAAA`, mayúsculas
-mezcladas en el tipo de movimiento, importes en cero o negativos sin
-explicación.
+"peor fuente de datos" a propósito, con DOS flujos de datos separados). Es
+la única de las 4 sin nadie dedicado a los datos: alguien de sistemas o
+contabilidad corre, cada tanto, un reporte de un ERP de escritorio viejo
+que no sabe traer "solo lo nuevo desde la última vez" — por eso **no**
+manda un archivo que crece cada día como los otros tres. Manda un export
+nuevo, con nombre nuevo, cada ~2 semanas (`ERP_export_carga_inicial_<fecha>.csv`
+la primera vez, `ERP_export_corte_<fecha>.csv` cada corte siguiente) y a
+veces el rango se solapa un par de días con el anterior, porque nadie lleva
+un control exacto de qué se exportó la vez pasada. Es también, a propósito,
+el más sucio en el contenido: columnas abreviadas, fecha `DD/MM/AAAA`,
+mayúsculas mezcladas en el tipo de movimiento, importes en cero o negativos
+sin explicación. Aparte de eso — y es un flujo totalmente distinto, no el
+mismo dato en otro formato — **recibe facturas de compra de sus propios
+proveedores en PDF** (`facturas_compra/*.pdf`), cada proveedor con su
+propio formato de factura (nombres de columna, encabezados y wording
+distintos entre sí). Es el caso exacto que `docs/taller-pdf-a-tabla.md`
+vende comercialmente (15-30 facturas PDF/semana) — y que `ingesta.py` hoy
+no sabe leer en absoluto.
 
 | | Nombre | Qué genera hoy | Cadencia real |
 |---|---|---|---|
 | `tenant_002` | Minimercado La Colonial | `productos.xlsx` (2 hojas, catálogo en la 2ª) + `ventas.xlsx` | Ventas: diario. Catálogo: prácticamente nunca. |
 | `tenant_003` | Transportes El Dorado | `inventario.csv` + `pedidos.csv` | Diario, entre semana. |
-| `tenant_004` | Spa & Estética Bella Vida | `clientes.csv` + `ventas.xlsx` | Diario, más fuerte vie/sáb. |
-| `tenant_005` | Comercializadora San José | `inventario.xlsx` + `ERP_export_carga_inicial_*.csv` / `ERP_export_corte_*.csv` | Por cortes cada ~14 días, archivo nuevo cada vez — no diario. |
+| `tenant_004` | Spa & Estética Bella Vida | `clientes.csv` + `ventas.xlsx` + `notas_agenda.txt` (texto libre) | Diario, más fuerte vie/sáb. |
+| `tenant_005` | Comercializadora San José | `inventario.xlsx` + `ERP_export_carga_inicial_*.csv` / `ERP_export_corte_*.csv` + `facturas_compra/*.pdf` | ERP: cortes cada ~14 días. Facturas: esporádicas, un proveedor a la vez. |
 
 ## Cómo se ven los datos (no son ruido parejo)
 
@@ -82,10 +90,12 @@ explicación.
 - **Errores de captura reales**: campos vacíos, devoluciones, pedidos
   cancelados, clientes duplicados por typo, y en `tenant_005` además
   mayúsculas mezcladas e importes en cero/negativos.
-- **Errores de estructura** (no solo de valores): la segunda hoja oculta de
-  `tenant_002` y los cortes con nombre de archivo distinto de `tenant_005`
-  — ambos exponen huecos reales y silenciosos de `ingesta.py` (lee siempre
-  la hoja 0, y hoy asume un nombre de archivo fijo por fuente).
+- **Errores de estructura y de formato** (no solo de valores): la segunda
+  hoja oculta de `tenant_002`, los cortes con nombre de archivo distinto de
+  `tenant_005`, `notas_agenda.txt` (texto libre sin columnas) en `tenant_004`,
+  y las facturas de proveedor en PDF de `tenant_005` — ninguno de estos
+  formatos tiene hoy un parser en `ingesta.py` (solo sabe leer CSV/XLSX
+  tabulares desde la fila 0).
 
 Ver `datos_comunes.py` para las funciones que generan este comportamiento, y
 `perfiles.json` para el resumen corto en formato de datos (nombre/rubro/
@@ -119,7 +129,6 @@ descripción de cada uno).
   (Norte/Sur/Central) a consolidar, no uno solo ya unificado.
 - `tenant_004`: en la realidad la agenda se resume una vez por semana (lote
   del lunes), no fila por fila cada día.
-- PDFs de factura (el caso que `docs/taller-pdf-a-tabla.md` vende
-  comercialmente) — candidato natural sería `tenant_005`, pero `ingesta.py`
-  hoy no tiene ningún parser de PDF; es una capacidad nueva, no una función
-  más del patrón actual.
+- Ningún parser de `ingesta.py` sabe leer todavía `notas_agenda.txt` ni los
+  PDF de `facturas_compra/` — eso es intencional (exponer el hueco), pero
+  construir esos parsers es trabajo aparte, no de esta sesión.

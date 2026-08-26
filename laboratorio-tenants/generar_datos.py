@@ -11,10 +11,15 @@ genera acá, ya existe en el servidor. Este script solo produce
 tenant_002..tenant_005, cada uno con una estructura/fuente distinta a
 propósito (ver docs/11 sección 12):
 
-  tenant_002  retail, otro esquema     -> productos.xlsx, ventas.xlsx
-  tenant_003  logística                -> inventario.csv, pedidos.csv
-  tenant_004  servicios (sin inventario) -> clientes.csv, ventas.xlsx
-  tenant_005  ERP desordenado          -> inventario.xlsx, ERP_export.csv
+  tenant_002  retail, otro esquema      -> productos.xlsx (2 hojas), ventas.xlsx
+  tenant_003  logística                 -> inventario.csv, pedidos.csv
+  tenant_004  servicios (sin inventario) -> clientes.csv, ventas.xlsx, notas_agenda.txt
+  tenant_005  ERP desordenado           -> inventario.xlsx, ERP_export_*.csv, facturas_compra/*.pdf
+
+No todo es CSV/Excel a propósito: `notas_agenda.txt` (tenant_004) es texto
+libre sin columnas, y `facturas_compra/*.pdf` (tenant_005) son facturas de
+proveedor en PDF, cada una con su propio formato — ninguno de los dos
+formatos tiene un parser en `ingesta.py` hoy, y ese es el punto.
 
 Cada uno también tiene la forma de un negocio real, no ruido uniforme:
 pocos productos/servicios concentran la mayoría de las ventas (curva de
@@ -205,7 +210,45 @@ def generar_tenant_004() -> tuple[int, int]:
         writer.writeheader()
         writer.writerows(clientes)
 
+    _generar_notas_agenda_tenant_004(carpeta, clientes)
     return len(clientes), len(ventas)
+
+
+def _generar_notas_agenda_tenant_004(carpeta: Path, clientes: list[dict]) -> None:
+    """No todo en un negocio real es una tabla — antes de que alguien
+    transcriba la semana al Excel, la agenda vive en notas sueltas
+    (cuaderno o WhatsApp de la recepcionista). Este .txt es exactamente
+    eso: texto libre, sin columnas, que `ingesta.py` no tiene forma de
+    leer hoy (no es CSV ni Excel) — un caso real, no un adorno."""
+    dias_semana = ["Lunes", "Martes", "Miércoles", "Jueves", "Viernes", "Sábado"]
+    horas = ["9am", "10am", "10:30", "11am", "2pm", "3pm", "4:30", "5pm"]
+    notas_sueltas = [
+        "recordar comprar shampoo",
+        "confirmar telefono, no contesta",
+        "pidio que la llamemos mañana",
+        "trajo su propio tinte",
+        "",
+        "reprogramar para la otra semana",
+    ]
+
+    lineas = ["AGENDA - semana (notas sueltas, pasar al excel el lunes)\n"]
+    for dia in dias_semana:
+        lineas.append(f"\n{dia}\n")
+        for _ in range(random.randint(2, 5)):
+            cliente = random.choice(clientes)
+            hora = random.choice(horas)
+            servicio = random.choice(["corte", "manicure", "masaje", "tinte", "depilacion", "peinado"])
+            estado = random.choices(["", "CANCELO", "reprogramar"], weights=[0.85, 0.1, 0.05], k=1)[0]
+            nota_extra = random.choice(notas_sueltas) if con_probabilidad(0.3) else ""
+            partes = [f"- {cliente['nombre'].strip()} {servicio} {hora}"]
+            if estado:
+                partes.append(estado)
+            if nota_extra:
+                partes.append(f"({nota_extra})")
+            lineas.append(" ".join(partes) + "\n")
+
+    with open(carpeta / "notas_agenda.txt", "w", encoding="utf-8") as f:
+        f.writelines(lineas)
 
 
 def generar_tenant_005() -> tuple[int, int]:
@@ -262,7 +305,76 @@ def generar_tenant_005() -> tuple[int, int]:
         writer.writerows(movimientos)
     (carpeta / ".ultimo_corte").write_text(HOY.isoformat())
 
+    _generar_facturas_compra_tenant_005(carpeta, articulos, descripciones)
     return len(articulos), len(movimientos)
+
+
+PROVEEDORES_TENANT_005 = [
+    {"nombre": "Distribuidora del Valle S.A.S.", "nit": "900.123.456-7", "encabezado": "FACTURA DE VENTA No.", "col_desc": "DESCRIPCION", "col_cant": "CANT", "col_vunit": "VR. UNITARIO", "col_vtotal": "VR. TOTAL", "etiqueta_total": "TOTAL A PAGAR"},
+    {"nombre": "Comercial Andina Ltda.", "nit": "800.987.654-3", "encabezado": "Factura No:", "col_desc": "Descripcion articulo", "col_cant": "Cant.", "col_vunit": "Valor unit", "col_vtotal": "Valor total", "etiqueta_total": "TOTAL"},
+    {"nombre": "Suministros JR", "nit": "1.098.765.432", "encabezado": "Fact. de Venta #", "col_desc": "Item", "col_cant": "Cantidad", "col_vunit": "P. Unit", "col_vtotal": "Subtotal", "etiqueta_total": "Total factura"},
+]
+
+
+def _generar_facturas_compra_tenant_005(carpeta: Path, articulos: list[str], descripciones: dict[str, str]) -> int:
+    """Facturas de COMPRA que la comercializadora recibe de sus propios
+    proveedores — un flujo de datos separado del ERP_export (que es de
+    SUS ventas propias). Cada proveedor usa su propio formato de factura
+    (ni una hoja de cálculo, ni columnas consistentes entre sí) — este es
+    justo el caso que `docs/taller-pdf-a-tabla.md` vende comercialmente
+    (15-30 facturas PDF/semana), y que `ingesta.py` hoy no sabe leer en
+    absoluto (no tiene ningún parser de PDF)."""
+    from fpdf import FPDF
+
+    carpeta_facturas = carpeta / "facturas_compra"
+    carpeta_facturas.mkdir(exist_ok=True)
+
+    total_facturas = 0
+    for _ in range(8):
+        proveedor = random.choice(PROVEEDORES_TENANT_005)
+        fecha_factura = fecha_con_pico(INICIO_HISTORIAL, HOY, dias_pico={0, 1, 2, 3, 4})
+        numero_factura = random.randint(10000, 99999)
+
+        pdf = FPDF()
+        pdf.add_page()
+        pdf.set_font("Helvetica", "B", 14)
+        pdf.cell(0, 10, proveedor["nombre"], new_x="LMARGIN", new_y="NEXT")
+        pdf.set_font("Helvetica", "", 10)
+        pdf.cell(0, 6, f"NIT {proveedor['nit']}", new_x="LMARGIN", new_y="NEXT")
+        pdf.cell(0, 6, f"{proveedor['encabezado']} {numero_factura}", new_x="LMARGIN", new_y="NEXT")
+        pdf.cell(0, 6, f"Fecha: {fecha_factura.strftime('%d/%m/%Y')}", new_x="LMARGIN", new_y="NEXT")
+        pdf.ln(4)
+
+        pdf.set_font("Helvetica", "B", 9)
+        pdf.cell(30, 7, "CODIGO", border=1)
+        pdf.cell(70, 7, proveedor["col_desc"], border=1)
+        pdf.cell(25, 7, proveedor["col_cant"], border=1)
+        pdf.cell(30, 7, proveedor["col_vunit"], border=1)
+        pdf.cell(30, 7, proveedor["col_vtotal"], border=1, new_x="LMARGIN", new_y="NEXT")
+
+        pdf.set_font("Helvetica", "", 9)
+        total_factura = 0
+        for _ in range(random.randint(3, 8)):
+            articulo = random.choice(articulos)
+            cantidad = random.randint(5, 50)
+            precio_unitario = round(random.uniform(4000, 60000), -2)
+            subtotal = cantidad * precio_unitario
+            total_factura += subtotal
+            pdf.cell(30, 6, articulo, border=1)
+            pdf.cell(70, 6, descripciones[articulo], border=1)
+            pdf.cell(25, 6, str(cantidad), border=1)
+            pdf.cell(30, 6, f"{precio_unitario:,.0f}", border=1)
+            pdf.cell(30, 6, f"{subtotal:,.0f}", border=1, new_x="LMARGIN", new_y="NEXT")
+
+        pdf.ln(3)
+        pdf.set_font("Helvetica", "B", 10)
+        pdf.cell(0, 7, f"{proveedor['etiqueta_total']}: $ {total_factura:,.0f}")
+
+        slug = proveedor["nombre"].split()[0].lower().strip(".")
+        pdf.output(str(carpeta_facturas / f"factura_{slug}_{fecha_factura.isoformat()}_{numero_factura}.pdf"))
+        total_facturas += 1
+
+    return total_facturas
 
 
 if __name__ == "__main__":

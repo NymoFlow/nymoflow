@@ -26,9 +26,11 @@ CARPETA_RAIZ_NOMBRE = "NymoFlow - Laboratorio"
 ARCHIVOS_POR_TENANT = {
     "tenant_002": ["productos.xlsx", "ventas.xlsx"],
     "tenant_003": ["inventario.csv", "pedidos.csv"],
-    "tenant_004": ["clientes.csv", "ventas.xlsx"],
-    # tenant_005 no tiene un nombre de archivo fijo para los movimientos:
-    "tenant_005": ["inventario.xlsx", "ERP_export_*.csv"],
+    "tenant_004": ["clientes.csv", "ventas.xlsx", "notas_agenda.txt"],
+    # tenant_005 no tiene nombres de archivo fijos: ni los cortes de ERP
+    # (cambian de nombre cada corte) ni las facturas de proveedor (una por
+    # factura recibida):
+    "tenant_005": ["inventario.xlsx", "ERP_export_*.csv", "facturas_compra/*.pdf"],
 }
 
 
