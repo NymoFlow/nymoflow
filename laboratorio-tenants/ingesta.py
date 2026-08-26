@@ -31,6 +31,17 @@ que alguien lo revise. Esto es lo que permite que el sistema reciba un
 archivo con CUALQUIER estructura — necesario para que un cliente nuevo no
 dependa de que un desarrollador le escriba el mapeo a mano.
 
+**Corrección 2026-08-25 (docs/19 sección 1.1, docs/20 paso 2)**: Bronze,
+Silver y Core son ahora 3 bases de datos físicas separadas — ninguna
+conexión puede escribir en dos a la vez. Antes `cargar_archivo()` hacía
+las dos cosas (aterrizar en Bronze y normalizar a Silver) con una sola
+conexión; se separó en `aterrizar_en_bronze()` (solo `nymoflow_bronze`) y
+`normalizar_a_silver()` (solo `nymoflow_silver`+`nymoflow_core`, nunca
+toca Bronze). `cargar_archivo()` se conserva como conveniencia para el
+laboratorio/CLI, encadenando las dos con conexiones distintas — en
+`servicio-normalizacion` (producción, docs/20) son dos pasos HTTP
+separados, no una sola llamada.
+
 Idempotente para entidades (no duplica si se corre dos veces — busca por
 `attributes.external_id` antes de insertar). Para eventos, la carga diaria
 usa `--desde-fecha` para traer solo lo nuevo, no reprocesar el archivo
@@ -41,14 +52,17 @@ Uso:
     python ingesta.py --tenant tenant_002 --tenant-id <uuid> --desde-fecha 2026-08-12              # solo eventos nuevos desde esa fecha
     python ingesta.py --tenant tenant_006 --tenant-id <uuid> --archivo cualquiera.csv              # archivo sin mapeo conocido -> Sonnet propone uno
 
-Requiere las mismas variables de entorno que servicio-razonamiento/main.py
-(DB_HOST, DB_NAME, DB_USER, DB_PASSWORD) y, solo para el camino 2,
-ANTHROPIC_API_KEY.
+Requiere DB_HOST, DB_USER, DB_PASSWORD (mismo servidor Postgres que
+servicio-razonamiento/main.py, pero SIN DB_NAME -- desde la separación en
+4 bases por capa, `dbname` se decide por función según qué capa toca,
+nunca por variable de entorno, ver `conectar()`) y, solo para el camino
+2, ANTHROPIC_API_KEY.
 """
 
 import argparse
 import json
 import os
+import re
 from datetime import date, datetime
 from pathlib import Path
 
@@ -291,8 +305,10 @@ def normalizar_eventos(df: pd.DataFrame, mapeo: dict, desde_fecha: date | None =
     return resultado
 
 
-def _actualizar_diccionario(conn, tenant_id: str, entity_type: str, columnas_map: dict, status: str) -> None:
-    with conn.cursor() as cur:
+def _actualizar_diccionario(conn_core, tenant_id: str, entity_type: str, columnas_map: dict, status: str) -> None:
+    """`tenant_data_dictionary` vive en `nymoflow_core` (docs/19 sección 1.1)
+    — `conn_core` tiene que ser una conexión a esa base, nunca a Silver."""
+    with conn_core.cursor() as cur:
         for campo in columnas_map:
             if not campo.startswith("attributes."):
                 continue
@@ -304,7 +320,7 @@ def _actualizar_diccionario(conn, tenant_id: str, entity_type: str, columnas_map
                 """,
                 (tenant_id, entity_type, campo.split(".", 1)[1], status),
             )
-    conn.commit()
+    conn_core.commit()
 
 
 def comparar_mapeos(propuesto: dict, referencia: dict) -> dict:
@@ -373,19 +389,31 @@ def _aterrizar_crudo(conn, tenant_id: str, source: str, df: pd.DataFrame) -> Non
     conn.commit()
 
 
-def cargar_archivo(conn, tenant_id: str, ruta: Path, mapeo: dict, desde_fecha: date | None, origen_mapeo: str = "manual") -> dict:
-    """Requiere conexión real a Postgres — NO se probó contra una base real
-    en esta sesión (sin acceso), solo la normalización pura de arriba tiene
-    pruebas automatizadas. Antes de confiar en esto, correrlo contra la
-    base de desarrollo (Fase 2 del plan)."""
+def aterrizar_en_bronze(conn_bronze, tenant_id: str, ruta: Path) -> pd.DataFrame:
+    """Aterriza el archivo en Bronze (`raw_ingestions`) -- `conn_bronze`
+    tiene que ser una conexión a `nymoflow_bronze`, y esta función nunca
+    toca Silver ni Core (docs/19 sección 1.1). Devuelve el DataFrame ya
+    leído para que `normalizar_a_silver()` no tenga que releer el archivo."""
     df = pd.read_excel(ruta) if ruta.suffix == ".xlsx" else pd.read_csv(ruta)
+    _aterrizar_crudo(conn_bronze, tenant_id, f"archivo:{ruta.name}", df)
+    return df
+
+
+def normalizar_a_silver(conn_silver, conn_core, tenant_id: str, df: pd.DataFrame, mapeo: dict,
+                         desde_fecha: date | None, origen_mapeo: str = "manual") -> dict:
+    """Normaliza a Silver (`entities`/`events`) y actualiza el catálogo en
+    Core -- `conn_silver`/`conn_core` tienen que ser conexiones a
+    `nymoflow_silver`/`nymoflow_core`; esta función nunca inserta en
+    `raw_ingestions` (Bronze), eso ya lo hizo `aterrizar_en_bronze()` antes
+    (docs/19 sección 1.1). Requiere conexión real a Postgres -- NO se
+    probó contra una base real en esta sesión (sin acceso), solo la
+    normalización pura de arriba tiene pruebas automatizadas."""
     status_diccionario = "confirmado" if origen_mapeo == "manual" else "sugerido"
-    _aterrizar_crudo(conn, tenant_id, f"archivo:{ruta.name}", df)
 
     if mapeo["tipo"] == "entidad":
         filas = normalizar_entidades(df, mapeo)
         nuevas = 0
-        with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
+        with conn_silver.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
             for f in filas:
                 cur.execute(
                     "SELECT id FROM entities WHERE tenant_id=%s AND entity_type=%s AND attributes->>'external_id'=%s",
@@ -398,14 +426,14 @@ def cargar_archivo(conn, tenant_id: str, ruta: Path, mapeo: dict, desde_fecha: d
                     (tenant_id, f["entity_type"], f["name"], psycopg2.extras.Json({**f["attributes"], "external_id": f["external_id"]})),
                 )
                 nuevas += 1
-        conn.commit()
-        _actualizar_diccionario(conn, tenant_id, mapeo["entity_type"], mapeo["columnas"], status_diccionario)
+        conn_silver.commit()
+        _actualizar_diccionario(conn_core, tenant_id, mapeo["entity_type"], mapeo["columnas"], status_diccionario)
         return {"tipo": "entidad", "nuevas": nuevas, "procesadas": len(filas)}
 
     # tipo == "evento"
     filas = normalizar_eventos(df, mapeo, desde_fecha)
     insertados = 0
-    with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
+    with conn_silver.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
         for f in filas:
             cur.execute(
                 "SELECT id FROM entities WHERE tenant_id=%s AND attributes->>'external_id'=%s",
@@ -421,47 +449,87 @@ def cargar_archivo(conn, tenant_id: str, ruta: Path, mapeo: dict, desde_fecha: d
                  f.get("quantity"), f.get("amount"), psycopg2.extras.Json(f["metadata"])),
             )
             insertados += 1
-    conn.commit()
+    conn_silver.commit()
     return {"tipo": "evento", "insertados": insertados, "procesadas": len(filas)}
 
 
-def cargar_tenant(conn, tenant_id: str, carpeta: str, desde_fecha: date | None = None, costos=None) -> None:
-    """Funciona para cualquier carpeta `laboratorio-tenants/<carpeta>/`, no
-    solo las 4 ya conocidas en MAPEOS_REFERENCIA — un tenant nuevo sin mapeo escrito a
-    mano cae automáticamente en `resolver_mapeo()` -> `proponer_mapeo()`."""
-    ruta = RAIZ / carpeta
-    archivos = sorted(f.name for f in ruta.iterdir() if f.suffix in (".csv", ".xlsx"))
-
-    resueltos = [(archivo, *resolver_mapeo(carpeta, archivo, ruta / archivo, costos)) for archivo in archivos]
-
-    # Entidades primero -- los eventos necesitan poder encontrarlas por external_id.
-    for archivo, mapeo, origen, _comparacion in resueltos:
-        if mapeo["tipo"] == "entidad":
-            r = cargar_archivo(conn, tenant_id, ruta / archivo, mapeo, desde_fecha, origen)
-            print(f"  {archivo} ({origen}): {r['nuevas']} entidades nuevas ({r['procesadas']} procesadas)")
-    for archivo, mapeo, origen, _comparacion in resueltos:
-        if mapeo["tipo"] == "evento":
-            r = cargar_archivo(conn, tenant_id, ruta / archivo, mapeo, desde_fecha, origen)
-            print(f"  {archivo} ({origen}): {r['insertados']} eventos insertados ({r['procesadas']} procesadas)")
+def cargar_archivo(conn_bronze, conn_silver, conn_core, tenant_id: str, ruta: Path, mapeo: dict,
+                    desde_fecha: date | None, origen_mapeo: str = "manual") -> dict:
+    """Conveniencia para el laboratorio/CLI: encadena aterrizaje + normalización,
+    cada una con su conexión (nunca la misma para las dos). En
+    `servicio-normalizacion` (producción, docs/20) estas dos llamadas son
+    pasos HTTP separados, disparados por eventos distintos de n8n -- acá
+    se encadenan en una sola función solo porque el CLI del laboratorio
+    corre las dos cosas en la misma invocación."""
+    df = aterrizar_en_bronze(conn_bronze, tenant_id, ruta)
+    return normalizar_a_silver(conn_silver, conn_core, tenant_id, df, mapeo, desde_fecha, origen_mapeo)
 
 
-def conectar_db():
+_SLUG_VALIDO = re.compile(r"^[a-z][a-z0-9_]*$")
+
+
+def conectar(dbname: str):
+    """Las 4 bases (bronze/silver/gold/core) viven en el mismo servidor
+    Postgres, mismo host/usuario/password (migraciones/005) -- lo único
+    que cambia por capa es `dbname`."""
     return psycopg2.connect(
-        host=os.environ["DB_HOST"], dbname=os.environ["DB_NAME"],
+        host=os.environ["DB_HOST"], dbname=dbname,
         user=os.environ["DB_USER"], password=os.environ["DB_PASSWORD"],
     )
 
 
+def conectar_tenant(dbname: str, tenant_slug: str):
+    """Conecta y fija `search_path` al esquema del cliente -- ninguna
+    consulta de arriba necesita calificar tabla por esquema a mano
+    (docs/19 sección 3, docs/20 paso 2). Valida el slug antes de
+    interpolarlo en el SQL -- `SET search_path` no admite parámetros
+    (`%s`) como los `INSERT`/`SELECT` de arriba, así que esta validación
+    es la única defensa contra un slug con SQL suelto."""
+    if not _SLUG_VALIDO.match(tenant_slug):
+        raise ValueError(f"slug de tenant inválido: {tenant_slug!r}")
+    conn = conectar(dbname)
+    with conn.cursor() as cur:
+        cur.execute(f"SET search_path TO {tenant_slug}, public")
+    return conn
+
+
+def cargar_tenant(tenant_id: str, tenant_slug: str, desde_fecha: date | None = None, costos=None) -> None:
+    """Funciona para cualquier carpeta `laboratorio-tenants/<carpeta>/`, no
+    solo las 4 ya conocidas en MAPEOS_REFERENCIA -- un tenant nuevo sin mapeo escrito a
+    mano cae automáticamente en `resolver_mapeo()` -> `proponer_mapeo()`.
+    `tenant_slug` es el nombre de la carpeta, que ya es el esquema del
+    cliente en las 3 bases (docs/17). Abre una conexión por capa y las
+    cierra al terminar -- nunca reutiliza una conexión entre capas."""
+    ruta = RAIZ / tenant_slug
+    archivos = sorted(f.name for f in ruta.iterdir() if f.suffix in (".csv", ".xlsx"))
+
+    conn_bronze = conectar_tenant("nymoflow_bronze", tenant_slug)
+    conn_silver = conectar_tenant("nymoflow_silver", tenant_slug)
+    conn_core = conectar_tenant("nymoflow_core", tenant_slug)
+    try:
+        resueltos = [(archivo, *resolver_mapeo(tenant_slug, archivo, ruta / archivo, costos)) for archivo in archivos]
+
+        # Entidades primero -- los eventos necesitan poder encontrarlas por external_id.
+        for archivo, mapeo, origen, _comparacion in resueltos:
+            if mapeo["tipo"] == "entidad":
+                r = cargar_archivo(conn_bronze, conn_silver, conn_core, tenant_id, ruta / archivo, mapeo, desde_fecha, origen)
+                print(f"  {archivo} ({origen}): {r['nuevas']} entidades nuevas ({r['procesadas']} procesadas)")
+        for archivo, mapeo, origen, _comparacion in resueltos:
+            if mapeo["tipo"] == "evento":
+                r = cargar_archivo(conn_bronze, conn_silver, conn_core, tenant_id, ruta / archivo, mapeo, desde_fecha, origen)
+                print(f"  {archivo} ({origen}): {r['insertados']} eventos insertados ({r['procesadas']} procesadas)")
+    finally:
+        conn_bronze.close()
+        conn_silver.close()
+        conn_core.close()
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("--tenant", required=True, help="nombre de la carpeta en laboratorio-tenants/ (cualquiera, no solo las 4 conocidas)")
+    parser.add_argument("--tenant", required=True, help="nombre de la carpeta en laboratorio-tenants/ (cualquiera, no solo las 4 conocidas) -- también el esquema del cliente en las 3 bases")
     parser.add_argument("--tenant-id", required=True, help="UUID real del tenant en Postgres")
     parser.add_argument("--desde-fecha", type=date.fromisoformat, default=None)
     args = parser.parse_args()
 
-    conn = conectar_db()
-    try:
-        print(f"Cargando {args.tenant}...")
-        cargar_tenant(conn, args.tenant_id, args.tenant, args.desde_fecha)
-    finally:
-        conn.close()
+    print(f"Cargando {args.tenant}...")
+    cargar_tenant(args.tenant_id, args.tenant, args.desde_fecha)

@@ -207,7 +207,7 @@ docker exec -i flow-postgres-1 psql -U n8n_flow -d nymoflow_bronze -c "SET searc
 
 ## Paso 7 — `ingesta.py`: agregar la copia del archivo al bucket
 
-Hoy `cargar_archivo(conn, tenant_id, ruta, mapeo, desde_fecha, origen_mapeo)` (en `laboratorio-tenants/ingesta.py`) lee el Excel/CSV y descarta el archivo. Agregar, **antes** de leerlo con pandas:
+**Actualizado 2026-08-25** — `cargar_archivo()` ya no hace esto solo; se separó en `aterrizar_en_bronze(conn_bronze, tenant_id, ruta)` (Bronze) y `normalizar_a_silver(conn_silver, conn_core, ...)` (Silver+Core), ver `docs/19` sección 1.1. Este paso toca **solo** `aterrizar_en_bronze()`, que hoy lee el Excel/CSV y descarta el archivo. Agregar, **antes** de leerlo con pandas:
 
 ```python
 import boto3
@@ -225,11 +225,9 @@ def _copiar_a_b2(ruta: Path, tenant_slug: str, fuente: str) -> str:
     return clave
 ```
 
-`cargar_archivo()` no recibe `tenant_slug` hoy, solo `tenant_id` (UUID) — agregarlo como parámetro nuevo de la función (ya está disponible en `compartido.tenants.slug`, se consulta una vez al arrancar el script contra `nymoflow_core`). `fuente` puede ser simplemente `ruta.stem` (el nombre del archivo sin extensión) si no hace falta algo más específico.
+`aterrizar_en_bronze()` no recibe `tenant_slug` hoy, solo `tenant_id` (UUID) — agregarlo como parámetro nuevo de la función (`cargar_tenant()` ya lo tiene disponible, es el mismo valor que usa para `conectar_tenant()`). `fuente` puede ser simplemente `ruta.stem` (el nombre del archivo sin extensión) si no hace falta algo más específico.
 
-Con la separación por base de datos, `cargar_archivo()` ahora necesita **dos conexiones**, no una: una a `nymoflow_bronze` (para el `INSERT` en `raw_ingestions`) y otra a `nymoflow_silver` (para lo que hoy normaliza a `entities`/`events` en el mismo paso — ver la nota honesta de `docs/17`).
-
-Llamar a `_copiar_a_b2()` como la primera línea de `cargar_archivo()`, y guardar la `clave` devuelta en `archivo_url` al insertar en `raw_ingestions`.
+Llamar a `_copiar_a_b2()` como la primera línea de `aterrizar_en_bronze()`, y pasar la `clave` devuelta hasta `_aterrizar_crudo()` para guardarla en `archivo_url` al insertar en `raw_ingestions` — sigue siendo una conexión sola, solo a `nymoflow_bronze` (`docs/19` sección 1.1); `normalizar_a_silver()` no necesita tocar esto.
 
 **Orden importante**: subir a B2 primero, insertar en Postgres después. Si el `INSERT` falla, el archivo ya está a salvo en B2 y se puede reintentar solo la parte de Postgres.
 

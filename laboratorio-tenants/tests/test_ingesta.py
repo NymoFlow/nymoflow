@@ -163,3 +163,38 @@ def test_aterrizar_crudo_inserta_una_fila_por_registro_del_archivo():
     inserts = [q for q, _v in conn.consultas if q == "INSERT"]
     assert len(inserts) == 3
     assert conn.commits == 1
+
+
+# ---------------------------------------------------------------------------
+# Separación por capa (docs/19 sección 1.1, 2026-08-25): aterrizar_en_bronze
+# y normalizar_a_silver usan conexiones distintas, cada una tocando solo su
+# base -- ninguna conexión puede escribir en dos bases a la vez. Estas
+# pruebas verifican que la separación es real, no solo un comentario.
+# ---------------------------------------------------------------------------
+
+def test_aterrizar_en_bronze_solo_usa_su_conexion(tmp_path):
+    archivo = tmp_path / "prueba.csv"
+    archivo.write_text("a,b\n1,2\n3,4\n")
+    conn_bronze = _ConexionFalsa()
+    df = ingesta.aterrizar_en_bronze(conn_bronze, "tenant-x", archivo)
+    assert len(df) == 2  # el DataFrame se devuelve para que normalizar_a_silver no relea el archivo
+    inserts = [q for q, _v in conn_bronze.consultas if q == "INSERT"]
+    assert len(inserts) == 2
+    assert conn_bronze.commits == 1
+
+
+def test_conectar_tenant_rechaza_slug_invalido_antes_de_intentar_conectar():
+    # Si esto no fallara acá, un slug con SQL suelto llegaría al f-string de
+    # `SET search_path` sin pasar por parámetros (%s) -- la única defensa
+    # posible es rechazarlo antes de tocar la conexión.
+    with pytest.raises(ValueError):
+        ingesta.conectar_tenant("nymoflow_bronze", "tienda; DROP TABLE tenants;--")
+
+
+def test_conectar_tenant_valida_slug_antes_de_leer_variables_de_entorno(monkeypatch):
+    # Un slug válido debe llegar hasta el intento real de conexión (que acá
+    # falla por falta de DB_HOST, no por el slug) -- confirma que la
+    # validación no bloquea slugs correctos ni se salta el paso de conectar.
+    monkeypatch.delenv("DB_HOST", raising=False)
+    with pytest.raises(KeyError):
+        ingesta.conectar_tenant("nymoflow_bronze", "tienda_prueba")
