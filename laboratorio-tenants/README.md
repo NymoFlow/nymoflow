@@ -12,21 +12,68 @@ carpeta acá (`tenant_00X/`).
 
 ## tenant_001 — Tienda de Prueba (el único que NO es dummy)
 
-El piloto real — conversaciones de WhatsApp de verdad, datos reales en el
-servidor. No se genera nada acá a propósito. Ver `tenant_001/LEEME.md`.
+El piloto real. Y su respuesta a "¿cómo entrega sus datos?" es distinta de
+raíz a la de los otros 4: no entrega ningún archivo — la dueña escribe
+directo por WhatsApp y esa conversación **es** el dato, en tiempo real. Por
+eso no tiene carpeta de Drive ni archivos acá: mezclarlo con el modelo de
+"archivo que alguien exporta y sube" sería inventarle un canal que no usa.
+Ver `tenant_001/LEEME.md`.
 
-## Los 4 dummies
+## Los 4 dummies — quién es el cliente y cómo entrega sus datos
 
-| | Nombre | Rubro | A qué se dedica | Qué genera | Por qué existe (qué prueba) |
-|---|---|---|---|---|---|
-| `tenant_002` | Minimercado La Colonial | Retail de barrio | Tienda de barrio que vende abarrotes/bebidas/aseo — mismo tipo de negocio que `tenant_001`, pero llevado por otra persona con su propio Excel. | `productos.xlsx` (120 productos) + `ventas.xlsx` (~7000 filas de historial, crece ~15-55/día) | Mismo rubro que el tenant real, pero con **otro esquema de columnas y su propio SKU** — prueba que la ingesta mapea columnas distintas al mismo modelo, no que solo sabe leer siempre las mismas. |
-| `tenant_003` | Transportes El Dorado | Logística / repuestos | Bodega que despacha repuestos a pedido, con inventario por ubicación y pedidos que se priorizan. | `inventario.csv` (60 repuestos) + `pedidos.csv` (~4000 filas, crece ~12-25/día entre semana) | Necesario para la **acción controlada** (Fase 6: cambiar la prioridad de un pedido) — requiere que `pedido` sea una entidad con estado mutable, no un evento fijo. |
-| `tenant_004` | Spa & Estética Bella Vida | Servicios | Spa de barrio: cortes, manicure, masajes — sin inventario físico que vender. | `clientes.csv` (~357 clientes) + `ventas.xlsx` (~5000 filas, crece ~5-24/día, más fuerte viernes/sábado) | Prueba que el sistema **no asume que todo tenant tiene productos físicos** — un negocio 100% de servicios tiene que funcionar igual de bien. |
-| `tenant_005` | Comercializadora San José | Retail / distribuidora | Export crudo de un ERP viejo, sin limpiar — el caso "peor escenario" de fuente de datos. | `inventario.xlsx` (90 artículos) + `ERP_export.csv` (~5000 filas, crece ~8-16/día entre semana) | Columnas abreviadas (`COD_ART`, `FEC_MOV`...), fecha en formato `DD/MM/AAAA`, mayúsculas mezcladas, importes en cero o negativos — prueba **normalización pesada** en la ingesta (ver `docs/13` Fase 5). Es a propósito el más sucio de los 4. |
+No alcanza con que los números parezcan reales — importa igual de cuánto
+cómo llegarían esos datos en la vida real, porque **eso** es lo que
+`ingesta.py` tiene que sobrevivir. Cada uno se pensó como una persona
+concreta, no una fila de una tabla:
+
+**`tenant_002` — Minimercado La Colonial** (retail de barrio, mismo rubro
+que el piloto real). Quien lleva las cuentas es el dueño mismo, o su
+hijo/pareja que "le entiende a los computadores" — no hay empleado
+administrativo. El catálogo (`productos.xlsx`) casi no cambia, así que vive
+en un Excel que se arma una vez y se olvida; pero, como en cualquier Excel
+de tienda real, la tabla de productos no está en la primera pestaña —
+"Hoja1" tiene notas sueltas del día a día (qué falta pedir, quién debe
+plata), y el catálogo real está en "Hoja2", sin que a nadie se le ocurra
+ordenarlo. Las ventas si crecen día a día en `ventas.xlsx`.
+
+**`tenant_003` — Transportes El Dorado** (logística/repuestos). Acá sí hay
+alguien a cargo (un encargado de bodega/despacho, no el dueño) porque un
+error de verdad cuesta plata — pedido perdido, entrega equivocada. Por eso
+es el más disciplinado de los 4: actualiza su planilla al cierre de cada
+jornada, entre semana, con poco movimiento el fin de semana. Es también el
+único con estado mutable en sus pedidos (`pendiente` → `en_transito` →
+`entregado`), necesario para la acción controlada de la Fase 6 (cambiar la
+prioridad de un pedido).
+
+**`tenant_004` — Spa & Estética Bella Vida** (servicios, sin inventario
+físico). La agenda se lleva a mano o por WhatsApp mientras se atiende al
+cliente por teléfono — de ahí que el desorden se concentre en los datos de
+contacto (teléfonos mal anotados, el mismo cliente registrado dos veces con
+el nombre distinto), no en los servicios, que siempre son los mismos pocos.
+Pico viernes/sábado, como cualquier agenda de belleza real.
+
+**`tenant_005` — Comercializadora San José** (retail/distribuidora, el caso
+"peor fuente de datos" a propósito). Es la única de las 4 sin nadie
+dedicado a los datos: alguien de sistemas o contabilidad corre, cada tanto,
+un reporte de un ERP de escritorio viejo que no sabe traer "solo lo nuevo
+desde la última vez" — por eso **no** manda un archivo que crece cada día
+como los otros tres. Manda un export nuevo, con nombre nuevo, cada ~2
+semanas (`ERP_export_carga_inicial_<fecha>.csv` la primera vez,
+`ERP_export_corte_<fecha>.csv` cada corte siguiente) y a veces el rango se
+solapa un par de días con el corte anterior, porque nadie lleva un control
+exacto de qué se exportó la vez pasada. Es también, a propósito, el más
+sucio en el contenido: columnas abreviadas, fecha `DD/MM/AAAA`, mayúsculas
+mezcladas en el tipo de movimiento, importes en cero o negativos sin
+explicación.
+
+| | Nombre | Qué genera hoy | Cadencia real |
+|---|---|---|---|
+| `tenant_002` | Minimercado La Colonial | `productos.xlsx` (2 hojas, catálogo en la 2ª) + `ventas.xlsx` | Ventas: diario. Catálogo: prácticamente nunca. |
+| `tenant_003` | Transportes El Dorado | `inventario.csv` + `pedidos.csv` | Diario, entre semana. |
+| `tenant_004` | Spa & Estética Bella Vida | `clientes.csv` + `ventas.xlsx` | Diario, más fuerte vie/sáb. |
+| `tenant_005` | Comercializadora San José | `inventario.xlsx` + `ERP_export_carga_inicial_*.csv` / `ERP_export_corte_*.csv` | Por cortes cada ~14 días, archivo nuevo cada vez — no diario. |
 
 ## Cómo se ven los datos (no son ruido parejo)
-
-Los 4 dummies tienen la forma de negocios reales, no números al azar:
 
 - **Curva de popularidad (Pareto)**: unos pocos productos/servicios concentran
   la mayoría de las ventas, como en cualquier catálogo real.
@@ -35,6 +82,10 @@ Los 4 dummies tienen la forma de negocios reales, no números al azar:
 - **Errores de captura reales**: campos vacíos, devoluciones, pedidos
   cancelados, clientes duplicados por typo, y en `tenant_005` además
   mayúsculas mezcladas e importes en cero/negativos.
+- **Errores de estructura** (no solo de valores): la segunda hoja oculta de
+  `tenant_002` y los cortes con nombre de archivo distinto de `tenant_005`
+  — ambos exponen huecos reales y silenciosos de `ingesta.py` (lee siempre
+  la hoja 0, y hoy asume un nombre de archivo fijo por fuente).
 
 Ver `datos_comunes.py` para las funciones que generan este comportamiento, y
 `perfiles.json` para el resumen corto en formato de datos (nombre/rubro/
@@ -44,15 +95,31 @@ descripción de cada uno).
 
 - **`generar_datos.py`** — carga inicial. Se corre una sola vez (o cuando se
   quiere reiniciar el historial desde cero); genera 365 días de historial
-  hacia atrás desde hoy y dos formatos de archivo distintos por tenant.
-- **`simular_dia.py`** — agrega un día de datos nuevos. Uso manual para
-  pruebas puntuales (`--tenant tenant_00X --dias N`).
+  hacia atrás desde hoy.
+- **`simular_dia.py`** — agrega un día de datos nuevos. Para `tenant_002`,
+  `tenant_003` y `tenant_004` es literal (una fila más). Para `tenant_005`
+  la función no hace nada casi todos los días, y cada ~14 días genera un
+  archivo de corte nuevo — ver `DIAS_ENTRE_CORTES_ERP` en el código.
 - **`sincronizar_diario.py`** — el que corre solo, todos los días, vía una
   tarea programada de Windows (`NymoFlow-SincronizarLaboratorio`, en la PC de
   Sergio). Le agrega a los 4 dummies los días de calendario reales que hayan
-  pasado desde la última corrida (si el PC estuvo apagado, se desatrasa) y
-  sube el resultado a GitHub automáticamente.
-- **Subida a Google Drive** — todavía no está conectada (falta la credencial
-  OAuth de `nymo.admin@gmail.com`); el paso está documentado en
-  `docs/18-runbook-capa-bronze-daniel.md` paso 9. Por ahora la sincronización
-  es solo por git.
+  pasado desde la última corrida (si el PC estuvo apagado, se desatrasa),
+  sube el resultado a Google Drive y lo sube a GitHub.
+- **`drive_upload.py`** — sube (o actualiza) los archivos de cada tenant a su
+  carpeta en el Drive de `nymo.admin@gmail.com` (carpeta raíz "NymoFlow -
+  Laboratorio"). Ya conectado y probado — ver `autorizar_drive.py` para la
+  autorización de una sola vez.
+- **`validar_realismo.py`** — le pone números concretos a "¿esto parece un
+  negocio real?" (concentración de popularidad, patrón semanal, tasas de
+  huecos/errores).
+
+## Pendiente, a propósito no resuelto todavía
+
+- `tenant_003`: en la realidad llegarían 2-3 archivos por bodega
+  (Norte/Sur/Central) a consolidar, no uno solo ya unificado.
+- `tenant_004`: en la realidad la agenda se resume una vez por semana (lote
+  del lunes), no fila por fila cada día.
+- PDFs de factura (el caso que `docs/taller-pdf-a-tabla.md` vende
+  comercialmente) — candidato natural sería `tenant_005`, pero `ingesta.py`
+  hoy no tiene ningún parser de PDF; es una capacidad nueva, no una función
+  más del patrón actual.

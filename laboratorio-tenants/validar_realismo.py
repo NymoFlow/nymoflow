@@ -79,7 +79,9 @@ def validar_tenant_004() -> None:
 
 def validar_tenant_005() -> None:
     print("\ntenant_005 (Comercializadora San José — ERP desordenado):")
-    m = pd.read_csv(RAIZ / "tenant_005" / "ERP_export.csv")
+    archivos = sorted((RAIZ / "tenant_005").glob("ERP_export_*.csv"))
+    m = pd.concat([pd.read_csv(a) for a in archivos], ignore_index=True)
+    print(f"    ℹ️  archivos de corte encontrados: {len(archivos)} ({', '.join(a.name for a in archivos)})")
     print(_linea("concentración de popularidad (top 20% artículos)", _concentracion_top20(m["COD_ART"]), UMBRAL_CONCENTRACION))
     variantes_tipo_mov = m["TIPO_MOV"].str.upper().nunique(), m["TIPO_MOV"].nunique()
     print(f"    ℹ️  variantes de mayúsculas en TIPO_MOV: {variantes_tipo_mov[1]} formas distintas para {variantes_tipo_mov[0]} tipos reales")

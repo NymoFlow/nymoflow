@@ -118,17 +118,38 @@ def simular_tenant_004(fecha: date) -> int:
     return len(nuevas)
 
 
-def simular_tenant_005(fecha: date) -> int:
-    carpeta = RAIZ / "tenant_005"
-    movimientos = pd.read_csv(carpeta / "ERP_export.csv")
-    articulos = movimientos[["COD_ART", "DESC_ART"]].drop_duplicates().to_dict("records")
+DIAS_ENTRE_CORTES_ERP = 14
 
-    volumen = random.randint(3, 8) if fecha.weekday() >= 5 else random.randint(8, 16)
+
+def simular_tenant_005(fecha: date) -> int:
+    """A diferencia de los otros 3, acá NO se agrega una fila por día — un
+    ERP viejo de escritorio no sabe traer "solo lo nuevo desde la última
+    vez". Alguien corre un export manual cada ~14 días, y ese export sale
+    como un ARCHIVO NUEVO (nombre con la fecha del corte), no como filas
+    pegadas al mismo CSV de siempre. La mayoría de los días esta función
+    no hace nada — silencio real, no ruido diario artificial."""
+    carpeta = RAIZ / "tenant_005"
+    marca = carpeta / ".ultimo_corte"
+    ultimo_corte = date.fromisoformat(marca.read_text().strip())
+
+    if (fecha - ultimo_corte).days < DIAS_ENTRE_CORTES_ERP:
+        return 0
+
+    archivo_previo = sorted(carpeta.glob("ERP_export_*.csv"))[-1]
+    articulos = pd.read_csv(archivo_previo)[["COD_ART", "DESC_ART"]].drop_duplicates().to_dict("records")
+
+    # Nadie lleva un control exacto de qué rango se exportó la vez
+    # pasada — a veces el corte arranca 1-3 días antes de lo debido
+    # (movimientos repetidos entre un export y el siguiente, como pasa
+    # de verdad con este tipo de reportes armados a mano).
+    inicio_periodo = ultimo_corte - timedelta(days=random.randint(0, 3))
+    dias_del_periodo = (fecha - inicio_periodo).days
+
     pesos = pesos_pareto(len(articulos))
     tipos_vta = ["VTA", "VTA", "vta", "Vta", "VTA"]
     tipos_dev = ["DEV", "dev", "Dev"]
     nuevas = []
-    for _ in range(volumen):
+    for _ in range(dias_del_periodo * random.randint(8, 16)):
         articulo = random.choices(articulos, weights=pesos, k=1)[0]
         es_devolucion = con_probabilidad(0.08)
         importe = round(random.uniform(5000, 80000), 0)
@@ -136,16 +157,19 @@ def simular_tenant_005(fecha: date) -> int:
             importe = -importe
         elif con_probabilidad(0.01):
             importe = 0
+        fecha_mov = inicio_periodo + timedelta(days=random.randint(0, dias_del_periodo))
         nuevas.append({
             "COD_ART": articulo["COD_ART"],
             "DESC_ART": quizas_vacio(articulo["DESC_ART"], p=0.02),
-            "FEC_MOV": quizas_vacio(fecha.strftime("%d/%m/%Y"), p=0.015),
+            "FEC_MOV": quizas_vacio(fecha_mov.strftime("%d/%m/%Y"), p=0.015),
             "CANT": random.randint(1, 15),
             "IMPORTE": importe,
             "TIPO_MOV": random.choice(tipos_dev if es_devolucion else tipos_vta),
         })
 
-    pd.concat([movimientos, pd.DataFrame(nuevas)], ignore_index=True).to_csv(carpeta / "ERP_export.csv", index=False)
+    archivo_nuevo = carpeta / f"ERP_export_corte_{fecha.isoformat()}.csv"
+    pd.DataFrame(nuevas).to_csv(archivo_nuevo, index=False)
+    marca.write_text(fecha.isoformat())
     return len(nuevas)
 
 

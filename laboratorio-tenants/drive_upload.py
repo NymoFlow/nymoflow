@@ -27,7 +27,8 @@ ARCHIVOS_POR_TENANT = {
     "tenant_002": ["productos.xlsx", "ventas.xlsx"],
     "tenant_003": ["inventario.csv", "pedidos.csv"],
     "tenant_004": ["clientes.csv", "ventas.xlsx"],
-    "tenant_005": ["inventario.xlsx", "ERP_export.csv"],
+    # tenant_005 no tiene un nombre de archivo fijo para los movimientos:
+    "tenant_005": ["inventario.xlsx", "ERP_export_*.csv"],
 }
 
 
@@ -82,14 +83,13 @@ def subir_datos_tenants() -> list[str]:
     raiz_id = _buscar_o_crear_carpeta(servicio, CARPETA_RAIZ_NOMBRE, None)
 
     subidos = []
-    for tenant, archivos in ARCHIVOS_POR_TENANT.items():
+    for tenant, patrones in ARCHIVOS_POR_TENANT.items():
         carpeta_tenant_id = _buscar_o_crear_carpeta(servicio, tenant, raiz_id)
-        for nombre_archivo in archivos:
-            ruta = CARPETA / tenant / nombre_archivo
-            if not ruta.exists():
-                continue
-            _subir_o_actualizar(servicio, ruta, carpeta_tenant_id)
-            subidos.append(f"{tenant}/{nombre_archivo}")
+        carpeta_tenant = CARPETA / tenant
+        for patron in patrones:
+            for ruta in sorted(carpeta_tenant.glob(patron)):
+                _subir_o_actualizar(servicio, ruta, carpeta_tenant_id)
+                subidos.append(f"{tenant}/{ruta.name}")
     return subidos
 
 

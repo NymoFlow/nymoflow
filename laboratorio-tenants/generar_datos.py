@@ -91,7 +91,22 @@ def generar_tenant_002() -> tuple[int, int]:
             "Total": round(cantidad * producto["PrecioUnitario"], -1),
         })
 
-    pd.DataFrame(productos).to_excel(carpeta / "productos.xlsx", index=False)
+    # La tabla real de productos va en la segunda hoja, no la primera —
+    # como el Excel real de un dueño de tienda, donde la primera pestaña
+    # suele ser una nota suelta y la tabla queda en "Hoja2" sin que nadie
+    # se moleste en reordenarla. Expone que ingesta.py hoy lee siempre la
+    # hoja 0 sin preguntar si hay más.
+    notas = pd.DataFrame({
+        "Nota": [
+            "pedir mas gaseosa para el finde",
+            "recordar pagar arriendo",
+            "",
+            "Miguel debe $45.000 (anotado 12/07)",
+        ]
+    })
+    with pd.ExcelWriter(carpeta / "productos.xlsx") as writer:
+        notas.to_excel(writer, sheet_name="Hoja1", index=False, header=False)
+        pd.DataFrame(productos).to_excel(writer, sheet_name="Hoja2", index=False)
     pd.DataFrame(ventas).to_excel(carpeta / "ventas.xlsx", index=False)
     return len(productos), len(ventas)
 
@@ -199,7 +214,15 @@ def generar_tenant_005() -> tuple[int, int]:
     reales de un export sin limpiar (mayúsculas mezcladas en el tipo de
     movimiento, importes en cero o negativos sin explicación, artículos
     sin descripción, filas con fecha en blanco). Para probar normalización
-    pesada en la ingesta (ver docs/13 Fase 5)."""
+    pesada en la ingesta (ver docs/13 Fase 5).
+
+    Esta corrida es la CARGA INICIAL (el volcado histórico completo que
+    alguien saca una sola vez al arrancar el piloto) — el archivo queda
+    con la fecha de esta corrida en el nombre. Los cortes siguientes
+    (cada ~15 días, ver `simular_dia.py`) llegan como archivos nuevos y
+    separados, no como filas agregadas a este mismo archivo: un ERP viejo
+    de escritorio no sabe traer "solo lo nuevo desde la última vez", así
+    que cada corte es un export manual con su propio nombre."""
     carpeta = RAIZ / "tenant_005"
     carpeta.mkdir(exist_ok=True)
 
@@ -233,10 +256,11 @@ def generar_tenant_005() -> tuple[int, int]:
         })
 
     pd.DataFrame(inventario).to_excel(carpeta / "inventario.xlsx", index=False)
-    with open(carpeta / "ERP_export.csv", "w", newline="", encoding="utf-8") as f:
+    with open(carpeta / f"ERP_export_carga_inicial_{HOY.isoformat()}.csv", "w", newline="", encoding="utf-8") as f:
         writer = csv.DictWriter(f, fieldnames=["COD_ART", "DESC_ART", "FEC_MOV", "CANT", "IMPORTE", "TIPO_MOV"])
         writer.writeheader()
         writer.writerows(movimientos)
+    (carpeta / ".ultimo_corte").write_text(HOY.isoformat())
 
     return len(articulos), len(movimientos)
 
