@@ -147,6 +147,7 @@ CREATE TABLE tienda_prueba.solicitudes_pendientes (
   mensaje_original TEXT NOT NULL,
   tipo TEXT NOT NULL,
   nombre_tecnico_catalogo TEXT,
+  entity_name TEXT,                   -- entidad mencionada por el cliente (producto, lote, etc.) -- la usa servicio-razonamiento/motor_ejecucion.py, se había quedado afuera de esta migración
   propuesta TEXT NOT NULL,
   costo_estimado NUMERIC,
   status TEXT NOT NULL DEFAULT 'pendiente',

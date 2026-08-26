@@ -9,10 +9,16 @@
 -- columna guarda el puntero al objeto subido a Backblaze B2 (bucket
 -- creado en docs/18 paso 5), no el archivo en sí.
 --
--- Se aplica así (con SET search_path) solo para Tienda de Prueba
--- (docs/18 paso 6) — su esquema ya existía antes de esta columna. Los
--- tenants dummy no la necesitan aparte: su `raw_ingestions` ya nace con
--- `archivo_url` incluida, dentro del CREATE TABLE del paso 4.
+-- SUPERADA por migraciones/006_aprovisionar_tienda_prueba.sql (2026-08-25):
+-- cuando se escribió esta migración, el esquema de Tienda de Prueba en la
+-- estructura de 4 bases todavía no existía, así que este ALTER TABLE iba
+-- a aplicarse sobre él una vez creado. Para cuando se aplicó de verdad,
+-- migraciones/006 ya incluía `archivo_url` directo en el `CREATE TABLE`
+-- de `tienda_prueba.raw_ingestions` (igual que ya hacía con los tenants
+-- dummy) -- correr esta migración después de la 006 falla con
+-- "column already exists". Se conserva el archivo por historia (explica
+-- por qué existe la columna) pero NO se ejecuta contra la estructura de
+-- 4 bases -- ver docs/18 paso 6 (marcado eliminado).
 --
 -- Totalmente aditiva, ninguna columna ni tabla existente se borra.
 

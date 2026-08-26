@@ -50,7 +50,7 @@ completo cada vez.
 Uso:
     python ingesta.py --tenant tenant_002 --tenant-id <uuid-real-en-postgres>                     # carga histórica completa
     python ingesta.py --tenant tenant_002 --tenant-id <uuid> --desde-fecha 2026-08-12              # solo eventos nuevos desde esa fecha
-    python ingesta.py --tenant tenant_006 --tenant-id <uuid> --archivo cualquiera.csv              # archivo sin mapeo conocido -> Sonnet propone uno
+    python ingesta.py --tenant tenant_006 --tenant-id <uuid> --archivo /tmp/cualquiera.csv          # SOLO aterriza ese archivo en Bronze (flujo n8n, docs/18 paso 9) -- no normaliza a Silver
 
 Requiere DB_HOST, DB_USER, DB_PASSWORD (mismo servidor Postgres que
 servicio-razonamiento/main.py, pero SIN DB_NAME -- desde la separación en
@@ -524,12 +524,35 @@ def cargar_tenant(tenant_id: str, tenant_slug: str, desde_fecha: date | None = N
         conn_core.close()
 
 
+def aterrizar_archivo_unico(tenant_id: str, tenant_slug: str, ruta: Path) -> None:
+    """Aterriza UN solo archivo en Bronze, en cualquier ruta -- no tiene
+    que estar dentro de `laboratorio-tenants/<tenant_slug>/`. Esto es lo
+    que llama n8n por CLI en el flujo por evento (docs/18 paso 9 punto 4):
+    descarga un archivo nuevo a una ruta temporal y aterriza SOLO eso,
+    nada de Silver -- `servicio-normalizacion` (docs/19/20) es quien
+    dispara la normalización después, aparte, por HTTP. A propósito no
+    devuelve nada de Silver/mapeo: aterrizar en Bronze no necesita saber
+    cómo se va a normalizar el archivo, esa decisión es de la etapa
+    siguiente."""
+    conn_bronze = conectar_tenant("nymoflow_bronze", tenant_slug)
+    try:
+        aterrizar_en_bronze(conn_bronze, tenant_id, ruta)
+    finally:
+        conn_bronze.close()
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--tenant", required=True, help="nombre de la carpeta en laboratorio-tenants/ (cualquiera, no solo las 4 conocidas) -- también el esquema del cliente en las 3 bases")
     parser.add_argument("--tenant-id", required=True, help="UUID real del tenant en Postgres")
     parser.add_argument("--desde-fecha", type=date.fromisoformat, default=None)
+    parser.add_argument("--archivo", type=Path, default=None,
+                         help="si se pasa, aterriza SOLO este archivo en Bronze (ruta completa, puede estar fuera de laboratorio-tenants/) -- uso: flujo por evento vía n8n (docs/18 paso 9), NO normaliza a Silver. Si se omite, procesa toda la carpeta laboratorio-tenants/<tenant>/ de punta a punta (Bronze+Silver) -- uso: carga histórica/laboratorio")
     args = parser.parse_args()
 
     print(f"Cargando {args.tenant}...")
-    cargar_tenant(args.tenant_id, args.tenant, args.desde_fecha)
+    if args.archivo:
+        aterrizar_archivo_unico(args.tenant_id, args.tenant, args.archivo)
+        print(f"  {args.archivo.name}: aterrizado en Bronze (normalización a Silver la dispara servicio-normalizacion aparte)")
+    else:
+        cargar_tenant(args.tenant_id, args.tenant, args.desde_fecha)

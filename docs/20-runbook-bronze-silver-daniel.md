@@ -21,11 +21,13 @@ El archivo trae las 2 secciones juntas, separadas por `-- ==========` — cada c
 
 ---
 
-## Paso 2 — Exponer aterrizaje (Bronze) y normalización (Silver) como servicio HTTP
+## Paso 2 — Exponer la normalización (Silver) como servicio HTTP
 
-**Ya hecho (2026-08-25), a nivel de código**: `laboratorio-tenants/ingesta.py` ya no mezcla las dos cosas en una conexión — se separó en `aterrizar_en_bronze(conn_bronze, tenant_id, ruta)` (solo `nymoflow_bronze`) y `normalizar_a_silver(conn_silver, conn_core, ...)` (solo `nymoflow_silver`+`nymoflow_core`, nunca toca `raw_ingestions`), con `conectar_tenant(dbname, tenant_slug)` fijando `search_path` y validando el slug antes de conectar (`docs/19` sección 1.1). Hay pruebas nuevas en `laboratorio-tenants/tests/test_ingesta.py` que verifican la separación con conexiones falsas. `cargar_tenant()` ya las encadena, hoy vía CLI.
+**Ojo con el alcance de este paso — solo normalización, no aterrizaje.** `aterrizar_en_bronze()` NO es responsabilidad de este documento ni de `servicio-normalizacion` — sigue siendo de Ingesta→Bronze (`docs/17`/`18`, sección 1.1 de `docs/19`), disparada como ya describe `docs/18` paso 9 punto 4 (n8n llama a `ingesta.py` por CLI/Execute Command, no por HTTP). Si en algún momento también hace falta exponerla como HTTP, esa decisión y ese trabajo van en `docs/18`, no acá — este runbook solo construye el paso de normalización.
 
-**Lo que falta de verdad**: envolver esas dos funciones como los dos endpoints HTTP de `docs/19` sección 2 — `servicio-normalizacion/`, FastAPI, mismo patrón que `servicio-razonamiento/main.py`. Cada endpoint recibe `{tenant_slug, tenant_id, archivo_url, fuente}` (el `archivo_url` es el puntero a B2 que el paso de aterrizaje ya generó) y llama a la función Python correspondiente con las conexiones que le tocan. Si necesita marcar la fila de Bronze como procesada (`docs/19` sección 6), el endpoint de normalización abre una tercera conexión, de solo `UPDATE` sobre `raw_ingestions` — nunca la conexión de Silver.
+**Ya hecho (2026-08-25), a nivel de código**: `laboratorio-tenants/ingesta.py` ya no mezcla Bronze y Silver en una conexión — `normalizar_a_silver(conn_silver, conn_core, ...)` toca solo `nymoflow_silver`+`nymoflow_core`, nunca `raw_ingestions`, con `conectar_tenant(dbname, tenant_slug)` fijando `search_path` y validando el slug antes de conectar. Hay pruebas nuevas en `laboratorio-tenants/tests/test_ingesta.py` que verifican la separación con conexiones falsas.
+
+**Lo que falta de verdad**: envolver `normalizar_a_silver()` como el endpoint `POST /normalizar` de `docs/19` sección 2 — `servicio-normalizacion/`, FastAPI, mismo patrón que `servicio-razonamiento/main.py`. Recibe `{tenant_slug, tenant_id, archivo_url, fuente}` (el `archivo_url` es el puntero a B2 que el paso de aterrizaje ya generó) — el endpoint descarga el archivo de B2 con ese puntero (no lee `raw_ingestions` de Bronze) y llama a `normalizar_a_silver()`. Si necesita marcar la fila de Bronze como procesada (`docs/19` sección 6), abre una tercera conexión, de solo `UPDATE` sobre `raw_ingestions` — nunca la conexión de Silver.
 
 **Esto es desarrollo de código, no un comando de servidor** — no hay un paso literal de shell que darte acá.
 

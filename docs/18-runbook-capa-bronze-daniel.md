@@ -21,10 +21,12 @@ docker exec -i flow-postgres-1 psql -U n8n_flow -d flow -f /opt/flow/005_bases_p
 
 ## Paso 2 — Esquema `compartido` en `nymoflow_core`
 
-Lo que no le pertenece a un solo cliente (el registro de todos los clientes, el catálogo de fórmulas por rubro) vive en `nymoflow_core.compartido`, no en el esquema de ningún cliente:
+Lo que no le pertenece a un solo cliente (el registro de todos los clientes, el catálogo de fórmulas por rubro) vive en `nymoflow_core.compartido`, no en el esquema de ningún cliente. Conectar y pegar el bloque completo:
 
+```bash
+docker exec -it flow-postgres-1 psql -U n8n_flow -d nymoflow_core
+```
 ```sql
--- Conectado a nymoflow_core:
 CREATE SCHEMA IF NOT EXISTS compartido;
 
 CREATE TABLE compartido.tenants (
@@ -77,13 +79,27 @@ docker exec -i flow-postgres-1 psql -U n8n_flow -d nymoflow_core  -f /opt/flow/0
 ```
 El archivo trae las 4 secciones juntas, separadas por `-- ==========` — cada corrida contra una base solo ejecuta la sección que le corresponde (Postgres avisa/falla en las secciones ajenas porque referencian esquemas que no aplican ahí; revisar el output de cada corrida, no asumir que las 4 salieron limpias).
 
-Migrar los datos reales, tabla por tabla, con `\copy` (ejemplo con `entities`, repetir para `events`, `entity_relations` → `nymoflow_silver`; `tenant_users`, `source_mappings`, `tenant_integrations`, `conversations`, `solicitudes_pendientes` → `nymoflow_core`; `raw_ingestions` → `nymoflow_bronze`, si tiene filas):
+Migrar los datos reales, tabla por tabla, con `\copy`. La mayoría (`entities`, `events`, `entity_relations`, `tenant_users`, `tenant_integrations`, `conversations`, `solicitudes_pendientes`) tienen las mismas columnas, en el mismo orden, que la tabla vieja — el patrón genérico de `entities` de abajo sirve igual para esas, cambiando el nombre de tabla y la base de destino (`nymoflow_silver` para `entities`/`events`/`entity_relations`, `nymoflow_core` para el resto):
 ```bash
 docker exec flow-postgres-1 psql -U n8n_flow -d nymoflow -c "\copy (SELECT * FROM entities WHERE tenant_id = '<uuid-tienda-de-prueba>') TO '/tmp/entities.csv' CSV HEADER"
 docker exec flow-postgres-1 psql -U n8n_flow -d nymoflow_silver -c "\copy tienda_prueba.entities FROM '/tmp/entities.csv' CSV HEADER"
 ```
 
-**Verificar**: contar filas en el origen (`nymoflow`) y en el destino (base nueva correspondiente) — deben coincidir exactamente antes de seguir. **No borrar `nymoflow` todavía** — queda como respaldo hasta confirmar que el flujo completo funciona contra la estructura nueva (paso 8).
+**`source_mappings` y `raw_ingestions` son distintas — sus tablas nuevas tienen más columnas que la vieja, y `\copy` sin lista de columnas exige que coincidan exacto.** Para estas dos, listar las columnas explícitamente en vez de usar `SELECT *`/`\copy tabla FROM`:
+
+```bash
+# source_mappings -- la tabla nueva agrega tipo/status/ultima_sincronizacion al final, se quedan NULL en lo migrado
+docker exec flow-postgres-1 psql -U n8n_flow -d nymoflow -c "\copy (SELECT id, tenant_id, source_name, column_map FROM source_mappings WHERE tenant_id = '<uuid-tienda-de-prueba>') TO '/tmp/source_mappings.csv' CSV HEADER"
+docker exec flow-postgres-1 psql -U n8n_flow -d nymoflow_core -c "\copy tienda_prueba.source_mappings (id, tenant_id, source_name, column_map) FROM '/tmp/source_mappings.csv' CSV HEADER"
+```
+```bash
+# raw_ingestions -- la tabla nueva inserta archivo_url en la posición 5; se queda NULL en lo migrado (no hay backup en B2 de archivos históricos)
+docker exec flow-postgres-1 psql -U n8n_flow -d nymoflow -c "\copy (SELECT id, tenant_id, source, raw_payload, processed, processed_into_event_id, received_at FROM raw_ingestions WHERE tenant_id = '<uuid-tienda-de-prueba>') TO '/tmp/raw_ingestions.csv' CSV HEADER"
+docker exec flow-postgres-1 psql -U n8n_flow -d nymoflow_bronze -c "\copy tienda_prueba.raw_ingestions (id, tenant_id, source, raw_payload, processed, processed_into_event_id, received_at) FROM '/tmp/raw_ingestions.csv' CSV HEADER"
+```
+(si `raw_ingestions` no tiene filas en la base vieja, se salta esta tabla — no hay nada que migrar).
+
+**Verificar**: contar filas en el origen (`nymoflow`) y en el destino (base nueva correspondiente) — deben coincidir exactamente antes de seguir, tabla por tabla, incluidas las dos de arriba. **No borrar `nymoflow` todavía** — queda como respaldo hasta confirmar que el flujo completo funciona contra la estructura nueva (paso 8).
 
 ---
 
@@ -91,10 +107,12 @@ docker exec flow-postgres-1 psql -U n8n_flow -d nymoflow_silver -c "\copy tienda
 
 `tenant_002` a `tenant_005` no tienen tablas en ningún lado — a diferencia de Tienda de Prueba, acá **no** se crean `tenant_users`/`conversations`/`solicitudes_pendientes` en `nymoflow_core` — esas son de la conversación por WhatsApp, y estos 4 tenants no van a tener ese flujo activo, solo se usan para probar la ingesta.
 
-Ejemplo con `tenant_002` (repetir igual para `tenant_003`, `tenant_004`, `tenant_005`, cambiando el nombre del esquema en cada una de las 3 bases):
+Ejemplo con `tenant_002` (repetir igual para `tenant_003`, `tenant_004`, `tenant_005`, cambiando el nombre del esquema en cada una de las 4 bases). Conectar a cada base y pegar su bloque correspondiente — son 4 conexiones distintas, una por base:
 
+```bash
+docker exec -it flow-postgres-1 psql -U n8n_flow -d nymoflow_bronze
+```
 ```sql
--- Conectado a nymoflow_bronze:
 CREATE SCHEMA IF NOT EXISTS tenant_002;
 CREATE TABLE tenant_002.raw_ingestions (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -107,8 +125,10 @@ CREATE TABLE tenant_002.raw_ingestions (
   received_at TIMESTAMPTZ DEFAULT now()
 );
 ```
+```bash
+docker exec -it flow-postgres-1 psql -U n8n_flow -d nymoflow_silver
+```
 ```sql
--- Conectado a nymoflow_silver:
 CREATE SCHEMA IF NOT EXISTS tenant_002;
 CREATE TABLE tenant_002.entities (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -142,12 +162,17 @@ CREATE TABLE tenant_002.entity_relations (
   FOREIGN KEY (tenant_id, child_entity_id) REFERENCES tenant_002.entities(tenant_id, id)
 );
 ```
-```sql
--- Conectado a nymoflow_gold: (reservado, sin tablas todavía — ver docs/21)
-CREATE SCHEMA IF NOT EXISTS tenant_002;
+```bash
+docker exec -it flow-postgres-1 psql -U n8n_flow -d nymoflow_gold
 ```
 ```sql
--- Conectado a nymoflow_core:
+-- reservado, sin tablas todavía -- ver docs/21
+CREATE SCHEMA IF NOT EXISTS tenant_002;
+```
+```bash
+docker exec -it flow-postgres-1 psql -U n8n_flow -d nymoflow_core
+```
+```sql
 CREATE SCHEMA IF NOT EXISTS tenant_002;
 CREATE TABLE tenant_002.source_mappings (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -191,21 +216,17 @@ CREATE TABLE tenant_002.tenant_integrations (
 
 ---
 
-## Paso 6 — Aplicar el puntero al archivo original en `nymoflow_bronze`
+## Paso 6 — ELIMINADO, ya no aplica (se deja el número para no romper referencias de `docs/19`/`20` a "paso 9" y siguientes)
 
-Ya existe como archivo real (`migraciones/004_archivo_original.sql`) — agrega `archivo_url` a `raw_ingestions`. Para Tienda de Prueba hace falta correrla (los dummies del paso 4 ya la incluyen en su `CREATE TABLE`):
+**Corrección 2026-08-25, encontrada en auditoría de claridad**: este paso decía que había que aplicar `migraciones/004_archivo_original.sql` (agrega `archivo_url` a `raw_ingestions`) contra el esquema de Tienda de Prueba. Eso era cierto cuando `migraciones/004` se escribió, pero `migraciones/006_aprovisionar_tienda_prueba.sql` (paso 3, arriba) **ya crea `tienda_prueba.raw_ingestions` con `archivo_url` incluida en el `CREATE TABLE`** — igual que ya pasaba con los dummies del paso 4. Correr `004` después del paso 3 falla con `column "archivo_url" already exists`. `migraciones/004_archivo_original.sql` queda como archivo histórico (documenta por qué existe la columna) pero no se ejecuta contra la estructura de 4 bases — quedó superada por la 006 antes de aplicarse.
 
-```bash
-scp -i ~/.ssh/nymoflow_server migraciones/004_archivo_original.sql root@161.97.123.182:/opt/flow/
-ssh -i ~/.ssh/nymoflow_server root@161.97.123.182
-docker exec -i flow-postgres-1 psql -U n8n_flow -d nymoflow_bronze -c "SET search_path TO tienda_prueba;" -f /opt/flow/004_archivo_original.sql
-```
-
-**Verificar**: `\d tienda_prueba.raw_ingestions` en `nymoflow_bronze` debe mostrar la columna nueva.
+**Verificar** (que el paso 3 ya haya dejado la columna, no que este paso hizo algo): `\d tienda_prueba.raw_ingestions` en `nymoflow_bronze` debe mostrar `archivo_url`.
 
 ---
 
 ## Paso 7 — `ingesta.py`: agregar la copia del archivo al bucket
+
+**Esto es desarrollo de código, no un comando de servidor** — no hay un paso literal de shell que darte acá, es una función Python nueva a agregar.
 
 **Actualizado 2026-08-25** — `cargar_archivo()` ya no hace esto solo; se separó en `aterrizar_en_bronze(conn_bronze, tenant_id, ruta)` (Bronze) y `normalizar_a_silver(conn_silver, conn_core, ...)` (Silver+Core), ver `docs/19` sección 1.1. Este paso toca **solo** `aterrizar_en_bronze()`, que hoy lee el Excel/CSV y descarta el archivo. Agregar, **antes** de leerlo con pandas:
 
@@ -237,7 +258,9 @@ Llamar a `_copiar_a_b2()` como la primera línea de `aterrizar_en_bronze()`, y p
 
 ## Paso 8 — Reconfigurar las credenciales Postgres de n8n
 
-Cada nodo Postgres de n8n que hoy apunta a `nymoflow` necesita apuntar a la base correcta según qué tabla consulta: `nymoflow_core` para `tenant_users`/`conversations`/`solicitudes_pendientes` (nodo 3 "Buscar tenant" y nodo 11 "Guardar conversación"), `nymoflow_silver` para `entities`/`events`, `nymoflow_bronze` para `raw_ingestions`. Esto implica **crear varias credenciales Postgres nuevas en n8n** (una por base), no reusar la credencial única de hoy — revisar nodo por nodo cuál usa cuál (`docs/06` sección 9, los 11 nodos).
+Cada nodo Postgres de n8n que hoy apunta a `nymoflow` necesita apuntar a la base correcta según qué tabla consulta: `nymoflow_core` para `tenant_users`/`conversations`/`solicitudes_pendientes` (nodo 3 "Buscar tenant" y nodo 11 "Guardar conversación"), `nymoflow_silver` para `entities`/`events`, `nymoflow_bronze` para `raw_ingestions`. Esto implica **crear varias credenciales Postgres nuevas en n8n** (una por base), no reusar la credencial única de hoy — revisar nodo por nodo cuál usa cuál (`docs/06` sección 9: son 6 nodos vigentes, 1-4 y 10-11 — los antiguos 5-9 ya no existen como nodos de n8n, esa lógica vive en `servicio-razonamiento` desde el rediseño del 2026-08-11).
+
+**Problema real que este paso no resuelve solo, anotado para no ocultarlo**: el nodo 3 hoy hace `SELECT ... FROM tenant_users WHERE phone = <from>` contra una sola tabla compartida entre todos los clientes. Con la separación por esquema, `tenant_users` vive dentro de `nymoflow_core.<cliente>` — ya no hay una tabla única para buscar por teléfono sin saber antes a qué cliente pertenece. Resolución correcta: dos consultas encadenadas, no una — (1) `SELECT slug FROM compartido.tenants WHERE whatsapp_phone_id = <to>` (tabla sí compartida, sin ambigüedad) para saber el esquema, (2) recién ahí `SELECT ... FROM <slug>.tenant_users WHERE phone = <from>` para confirmar que el remitente es un usuario autorizado de ese cliente. **No bloqueante hoy** — Tienda de Prueba es el único cliente real en WhatsApp, así que el nodo 3 puede seguir apuntando fijo a su esquema mientras tanto — pero esto tiene que resolverse de verdad **antes del segundo cliente real en WhatsApp**, mismo criterio que ya advierte `docs/17`/`docs/18` para el aprovisionamiento de esquemas.
 
 **Verificar regresión** (no seguir si esto falla): mandar por WhatsApp real la misma pregunta ya documentada en `docs/15` ("¿Debería comprar el artículo A?") y confirmar que la respuesta sigue siendo la misma de siempre.
 
