@@ -52,7 +52,7 @@ Hasta el 2026-08-25, `laboratorio-tenants/ingesta.py` sí las mezclaba: `cargar_
 
 Probado: `laboratorio-tenants/tests/test_ingesta.py` tiene pruebas nuevas que verifican con conexiones falsas que `aterrizar_en_bronze()` solo escribe en su conexión, y que `conectar_tenant()` rechaza un slug inválido antes de intentar conectar.
 
-**Lo que falta todavía** (esto sí sigue pendiente): exponer esto como servicio HTTP (`servicio-normalizacion/`, con Docker/FastAPI) — hoy sigue siendo un script que se corre por CLI, no un servicio que n8n pueda llamar por evento. Las dos siguen disparándose encadenadas en la misma invocación del CLI; cuando exista el servicio, serán dos pasos HTTP separados, disparados por eventos distintos de n8n, uno después del otro.
+**Actualizado 2026-08-28**: el servicio ya existe (`servicio-normalizacion/`, FastAPI, desplegado y corriendo en el servidor real) — pero adelantado solo para Bronze (`POST /aterrizar`, construido durante `docs/18` paso 9/A8, para que n8n tuviera a quién llamar). **Lo que sigue pendiente de verdad**: el segundo endpoint, `normalizar_a_silver()` expuesto como paso HTTP separado — hoy esa función solo se invoca desde el CLI del laboratorio (`cargar_archivo()`), no desde el servicio. Cuando se construya, será un segundo endpoint dentro del mismo servicio (no uno nuevo), disparado por un evento de n8n distinto al de aterrizaje.
 
 ## 2. Herramienta, dónde, quién, cuándo
 
@@ -67,7 +67,7 @@ Probado: `laboratorio-tenants/tests/test_ingesta.py` tiene pruebas nuevas que ve
 
 Por cada archivo/dato nuevo que llega de n8n:
 
-1. **Ya aterrizó en Bronze** — en un paso previo y separado (`docs/17`/`18`, sección 1.1). Este servicio nunca inserta en `raw_ingestions`; como mucho actualiza `processed`/`error_mensaje` de la fila que ya existe (sección 6). Recibe `archivo_url` (el puntero a B2 que generó el aterrizaje) y lee el archivo desde ahí.
+1. **Ya aterrizó en Bronze** — en un paso previo y separado (`docs/17`/`18`, sección 1.1). Este servicio nunca inserta en `raw_ingestions`; como mucho actualiza `processed`/`error_mensaje` de la fila que ya existe (sección 6). Recibe `archivo_url` (el puntero al bucket — MinIO local por ahora, ver `docs/18` paso 5 — que generó el aterrizaje) y lee el archivo desde ahí.
 2. **Mapeo de columnas** — ¿qué columna de origen es cuál campo canónico? Ya construido: `proponer_mapeo()` (Claude, Sonnet) lo hace automáticamente la primera vez que ve un archivo con una estructura nueva; si ya se vio antes, se reutiliza lo guardado. Nunca se aplica en silencio — queda marcado `status='sugerido'` en el catálogo (`tenant_data_dictionary`) hasta que alguien lo confirme. **Esto es exactamente el "catálogo/diccionario" que evita reinventar la rueda por cada cliente nuevo.**
 3. **Limpieza de columnas** — de todo lo que trae el archivo, solo se toman los campos que el mapeo declara (`columnas`, `metadata_columnas`); el resto se ignora. Ya construido, es lo que hace `normalizar_entidades`/`normalizar_eventos` hoy.
 4. **Validación de tipo y formato — nueva, hay que agregarla**: para cada campo que el mapeo marca como numérico (`quantity`, `amount`, o un `attributes.*` que el agente identifique como número — se extiende `GRAMATICA_MAPEO` con un `tipos_esperados` opcional para que `proponer_mapeo` también lo proponga), si el valor de origen no convierte a número, **ese campo específico** queda `null` en vez de romper la fila entera — se registra en `metadata` que ese campo se descartó y por qué, no se pierde en silencio. Caracteres de control o espacios/saltos de línea sueltos que puedan romper el guardado se limpian con una función genérica (`sanitizar_texto`), aplicada a todo campo de texto, igual para todos los tenants.
@@ -76,7 +76,7 @@ Por cada archivo/dato nuevo que llega de n8n:
 
 Termina ahí — la Etapa A nunca calcula agregados ni aplica reglas de negocio del cliente. Eso es la Etapa B, sección 4.
 
-**Nota honesta sobre lo que falta de verdad**: las funciones puras — `proponer_mapeo`, `normalizar_entidades`, `normalizar_eventos`, `validar_mapeo_estructura` — no tocan la base de datos, ya están construidas y usadas en el laboratorio de 4 tenants dummy, y se reutilizan tal cual. El código que las envuelve (`aterrizar_en_bronze`, `normalizar_a_silver`, `conectar_tenant`, en `laboratorio-tenants/ingesta.py`) **ya se separó por capa** (sección 1.1) — eso ya no es trabajo pendiente. Lo que sí sigue pendiente: (a) exponer esto como servicio HTTP (`servicio-normalizacion/`, Docker/FastAPI) en vez de CLI; (b) la validación de tipo/formato del punto 4; (c) crear `tenant_data_dictionary` en la estructura de 4 bases nueva, en el servidor real — la migración ya existe (`migraciones/007`), pero no se ha aplicado a ningún Postgres real todavía.
+**Nota honesta sobre lo que falta de verdad**: las funciones puras — `proponer_mapeo`, `normalizar_entidades`, `normalizar_eventos`, `validar_mapeo_estructura` — no tocan la base de datos, ya están construidas y usadas en el laboratorio de 4 tenants dummy, y se reutilizan tal cual. El código que las envuelve (`aterrizar_en_bronze`, `normalizar_a_silver`, `conectar_tenant`, en `laboratorio-tenants/ingesta.py`) **ya se separó por capa** (sección 1.1) — eso ya no es trabajo pendiente. Lo que sí sigue pendiente: (a) exponer `normalizar_a_silver()` como segundo endpoint HTTP en `servicio-normalizacion/` — el de `aterrizar_en_bronze()` (`/aterrizar`) ya está construido y desplegado, ver nota 2026-08-28 arriba; (b) la validación de tipo/formato del punto 4; (c) crear `tenant_data_dictionary` en la estructura de 4 bases nueva, en el servidor real — la migración ya existe (`migraciones/007`), pero no se ha aplicado a ningún Postgres real todavía.
 
 ## 4. Etapa B — reglas de negocio e indicadores, en detalle
 
@@ -144,12 +144,13 @@ CREATE TABLE <esquema_cliente>.indicadores (
 
 - **`servicio-normalizacion` necesita su propio rol de Postgres**, con permisos acotados a: `nymoflow_silver` (esquema del cliente, lectura/escritura completa), `nymoflow_core` (esquema del cliente — `tenant_data_dictionary` — más lectura de `compartido.tenants`), y `nymoflow_bronze` **solo** `UPDATE` sobre `raw_ingestions` (nunca `INSERT`/`SELECT` amplio — esa tabla la escribe el paso de aterrizaje, sección 1.1, este servicio solo actualiza `processed`/`error_mensaje` de la fila que ya existe). No reutilizar `n8n_flow`.
 - **Validar el `slug` recibido contra `nymoflow_core.compartido.tenants` antes de escribir** — defensa en profundidad para que un bug de n8n nunca escriba al esquema de un cliente equivocado.
-- Credenciales (B2, `ANTHROPIC_API_KEY`) siguen el patrón ya establecido: `.env` del servidor + Vaultwarden, nunca en el repo.
+- Credenciales (bucket — `BUCKET_*`, MinIO local por ahora, `docs/18` paso 5 —, `ANTHROPIC_API_KEY`) siguen el patrón ya establecido: `.env` del servidor + Vaultwarden, nunca en el repo.
 
 ## 9. Qué falta para cerrar esta etapa
 
 - [x] Separar `laboratorio-tenants/ingesta.py` por capa — `aterrizar_en_bronze()` (solo Bronze) y `normalizar_a_silver()` (solo Silver+Core), cada una con su conexión, `conectar_tenant()` con `search_path` y validación de slug (sección 1.1) — hecho 2026-08-25, con pruebas nuevas en `laboratorio-tenants/tests/test_ingesta.py`
-- [ ] Crear `servicio-normalizacion/` (esqueleto FastAPI + Dockerfile, mismo patrón que `servicio-razonamiento/`) que exponga `aterrizar_en_bronze()`/`normalizar_a_silver()` como los dos endpoints HTTP de la sección 2 — el código ya está separado por capa, falta envolverlo
+- [x] Crear `servicio-normalizacion/` (FastAPI + Dockerfile, mismo patrón que `servicio-razonamiento/`) — hecho 2026-08-28, desplegado y probado contra el servidor real, pero **solo** el endpoint `/aterrizar` (`aterrizar_en_bronze()`)
+- [ ] Segundo endpoint en `servicio-normalizacion/` para `normalizar_a_silver()` — el de Bronze ya está, este sigue pendiente
 - [x] Actualizar `docs/18` paso 9 punto 4 para que el aterrizaje y la normalización queden como dos llamadas separadas (ya corregido, ver `docs/18`)
 - [ ] Crear `tenant_data_dictionary` en `nymoflow_core`, esquema del cliente (falta en la migración 006 — el código ya la usa, la tabla no existe en la estructura de 4 bases)
 - [ ] Crear `indicadores` en `nymoflow_silver`, esquema del cliente (sección 4)

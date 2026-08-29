@@ -6,6 +6,7 @@ esta sesión por falta de acceso — ver docs/13-plan-de-trabajo-mvp.md Fase 2.
 Correr con: pytest laboratorio-tenants/tests/test_ingesta.py -v
 """
 
+import json
 import sys
 from datetime import date
 from pathlib import Path
@@ -165,6 +166,27 @@ def test_aterrizar_crudo_inserta_una_fila_por_registro_del_archivo():
     assert conn.commits == 1
 
 
+def test_aterrizar_crudo_convierte_nan_a_null_json_valido():
+    # Bug real encontrado 2026-08-28 probando A8 con un archivo real de
+    # Drive (tenant_002/ventas.xlsx, celda de SKU vacía): sin pasar por
+    # _limpiar(), el NaN de pandas llegaba tal cual a json.dumps(), que lo
+    # escribe como el literal Python `NaN` -- no es JSON válido, Postgres
+    # rechazaba el INSERT con "invalid input syntax for type json". Los
+    # DataFrames sintéticos de las otras pruebas nunca tienen huecos, por
+    # eso esto no se detectó hasta probar contra un Excel real.
+    df = pd.DataFrame([{"sku": float("nan"), "nombre": "Café Clásico"}])
+    conn = _ConexionFalsa()
+    ingesta._aterrizar_crudo(conn, "tenant-x", "archivo:ventas.xlsx", df)
+
+    _, valores = conn.consultas[0]
+    payload = valores[2]  # (tenant_id, source, raw_payload, archivo_url)
+    assert payload.adapted["sku"] is None  # NaN -> None, nunca el float NaN
+
+    contenido = payload.dumps(payload.adapted)
+    assert "NaN" not in contenido  # el literal inválido no debe aparecer
+    assert json.loads(contenido)["sku"] is None  # revienta si no es JSON válido de verdad
+
+
 # ---------------------------------------------------------------------------
 # Separación por capa (docs/19 sección 1.1, 2026-08-25): aterrizar_en_bronze
 # y normalizar_a_silver usan conexiones distintas, cada una tocando solo su
@@ -172,15 +194,64 @@ def test_aterrizar_crudo_inserta_una_fila_por_registro_del_archivo():
 # pruebas verifican que la separación es real, no solo un comentario.
 # ---------------------------------------------------------------------------
 
-def test_aterrizar_en_bronze_solo_usa_su_conexion(tmp_path):
+def test_aterrizar_en_bronze_solo_usa_su_conexion(tmp_path, monkeypatch):
+    monkeypatch.setenv("BUCKET_NAME", "nymoflow-raw")
     archivo = tmp_path / "prueba.csv"
     archivo.write_text("a,b\n1,2\n3,4\n")
     conn_bronze = _ConexionFalsa()
-    df = ingesta.aterrizar_en_bronze(conn_bronze, "tenant-x", archivo)
+    cliente_bucket = _ClienteBucketFalso()
+    df = ingesta.aterrizar_en_bronze(conn_bronze, "tenant-x", "tenant_002", archivo, cliente_bucket)
     assert len(df) == 2  # el DataFrame se devuelve para que normalizar_a_silver no relea el archivo
     inserts = [q for q, _v in conn_bronze.consultas if q == "INSERT"]
     assert len(inserts) == 2
     assert conn_bronze.commits == 1
+
+
+# ---------------------------------------------------------------------------
+# _copiar_a_bucket / aterrizar_en_bronze sube al bucket -- agregado
+# 2026-08-28 (docs/17 Rama 2, docs/18 paso 5/7): antes el archivo original
+# se leía y se descartaba, sin guardar copia en ningún lado. `cliente` es
+# inyectable a propósito -- estas pruebas no necesitan un bucket real.
+# ---------------------------------------------------------------------------
+
+class _ClienteBucketFalso:
+    def __init__(self):
+        self.subidas: list[tuple[str, str, str]] = []  # (ruta, bucket, clave)
+
+    def upload_file(self, ruta, bucket, clave):
+        self.subidas.append((ruta, bucket, clave))
+
+
+def test_copiar_a_bucket_arma_la_clave_esperada_y_sube_el_archivo(tmp_path, monkeypatch):
+    monkeypatch.setenv("BUCKET_NAME", "nymoflow-raw")
+    archivo = tmp_path / "ventas.xlsx"
+    archivo.write_text("contenido cualquiera")
+    cliente = _ClienteBucketFalso()
+
+    clave = ingesta._copiar_a_bucket(archivo, "tenant_002", "ventas", cliente)
+
+    assert clave.startswith("tenant_002/ventas/")
+    assert clave.endswith("/ventas.xlsx")
+    assert len(cliente.subidas) == 1
+    ruta_subida, bucket_subido, clave_subida = cliente.subidas[0]
+    assert ruta_subida == str(archivo)
+    assert bucket_subido == "nymoflow-raw"
+    assert clave_subida == clave
+
+
+def test_aterrizar_en_bronze_sube_al_bucket_antes_de_insertar(tmp_path, monkeypatch):
+    monkeypatch.setenv("BUCKET_NAME", "nymoflow-raw")
+    archivo = tmp_path / "prueba.csv"
+    archivo.write_text("a,b\n1,2\n")
+    conn_bronze = _ConexionFalsa()
+    cliente_bucket = _ClienteBucketFalso()
+
+    ingesta.aterrizar_en_bronze(conn_bronze, "tenant-x", "tenant_002", archivo, cliente_bucket)
+
+    assert len(cliente_bucket.subidas) == 1  # el original se subió, no solo su contenido parseado
+    _, _bucket, clave_subida = cliente_bucket.subidas[0]
+    inserts = [v for q, v in conn_bronze.consultas if q == "INSERT"]
+    assert all(valores[3] == clave_subida for valores in inserts)  # archivo_url es la posición 4 del INSERT (tenant_id, source, raw_payload, archivo_url, ...)
 
 
 def test_conectar_tenant_rechaza_slug_invalido_antes_de_intentar_conectar():

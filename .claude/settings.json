@@ -1,0 +1,10 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(dig +short nymoflow.com @8.8.8.8)",
+      "Bash(curl -sI --max-time 10 https://nymoflow.com)",
+      "Bash(curl -s --max-time 10 https://nymoflow.com)",
+      "Bash(git commit -m ' *)"
+    ]
+  }
+}

@@ -17,6 +17,15 @@
 --
 -- Requiere que docs/18 paso 2 ya haya corrido (compartido.tenants con la
 -- fila de Tienda de Prueba y su UUID a mano).
+--
+-- ADVERTENCIA (encontrada ejecutando esto 2026-08-28, ver docs/18 paso 3
+-- para el comando corregido): este archivo NO tiene ningún \connect/\c
+-- entre secciones. Correrlo completo contra una sola base (ej. psql -d
+-- nymoflow_bronze < este_archivo) NO falla en las secciones ajenas --
+-- las crea igual, silenciosamente, en la base equivocada, porque no hay
+-- FK entre bases que lo impida (ver nota de abajo). Hay que extraer cada
+-- sección y correr SOLO esa contra su base -- docs/18 paso 3 trae el
+-- comando (awk) que hace esa extracción.
 
 -- ========== nymoflow_bronze ==========
 -- (conectar con: psql -U n8n_flow -d nymoflow_bronze)

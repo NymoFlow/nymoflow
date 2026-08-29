@@ -6,8 +6,9 @@
 -- fila ya leída de un Excel/CSV (laboratorio-tenants/ingesta.py,
 -- _aterrizar_crudo), pero el archivo original (el .xlsx/.pdf/foto tal
 -- cual llegó) no se guarda en ningún lado — se lee y se descarta. Esta
--- columna guarda el puntero al objeto subido a Backblaze B2 (bucket
--- creado en docs/18 paso 5), no el archivo en sí.
+-- columna guarda el puntero al objeto subido al bucket (MinIO local,
+-- decisión 2026-08-26 -- ver docs/18 paso 5 -- creado ahí), no el
+-- archivo en sí.
 --
 -- SUPERADA por migraciones/006_aprovisionar_tienda_prueba.sql (2026-08-25):
 -- cuando se escribió esta migración, el esquema de Tienda de Prueba en la

@@ -241,6 +241,25 @@ Pedido explícito: comparar la arquitectura definida contra lo construido, y "re
 
 ## Etapa 09 · Validación real — no iniciada
 
+## Etapa 10 · Bronze/Silver/Gold — 4 bases por capa, aplicado al servidor real (2026-08-28/29)
+
+Diseño (`docs/17`-`22`) y código local (`ingesta.py` separado por capa, migraciones 005-007) ya existían de sesiones anteriores de Sergio, pero nunca habían corrido contra el servidor real — esta sesión (con Daniel, guiado por Claude vía SSH) fue la primera vez. Se armó `docs/23-plan-de-trabajo-bronze-silver-gold.md` para consolidar los 3 checklists sueltos de `docs/17`/`19`/`21` en un solo orden de ejecución antes de arrancar.
+
+**Aplicado y verificado contra el servidor real, en orden**:
+- **A1-A2**: las 4 bases (`nymoflow_bronze/silver/gold/core`) creadas; `compartido.tenants` con los 5 tenants — `tienda_prueba` con su `tenant_id` real preservado (`4ef67a3b-431b-4037-bd90-f610e2cb1117`), los 4 dummies con UUID nuevos.
+- **A3**: Tienda de Prueba aprovisionada en las 4 bases + sus datos reales migrados desde `nymoflow` (`entities` 2, `events` 5, `tenant_users` 2, `conversations` 6, `solicitudes_pendientes` 23 — conteos exactos verificados contra el origen). `nymoflow` no se borró, sigue de respaldo.
+- **A4**: los 4 esquemas dummy (`tenant_002`-`005`) aprovisionados vacíos en las 4 bases.
+- **A5**: bucket local con MinIO (`flow-minio-1`, bucket `nymoflow-raw`) — decisión tomada en sesión: se había asumido que ya existía cuenta de Backblaze B2 en uso para backups de Postgres (falso, verificado contra esta misma bitácora — el único backup real es `pg_dump` local); con eso descartado, se optó por MinIO local por ahora, con migración a externo anotada como obligatoria antes del primer cliente real pagado. Consola web accesible en `https://minio.nymoflow.com` (Caddy, registro DNS agregado por Daniel).
+- **A6**: `ingesta.py` — `_copiar_a_bucket()` nueva, `aterrizar_en_bronze()` ahora sube el original al bucket antes de insertar en Postgres. 17→18 pruebas automatizadas.
+- **A8 (parcial)**: se resolvió un hueco de arquitectura real que `docs/18` no tenía resuelto — el contenedor de n8n no tiene Python, no puede correr `ingesta.py` por CLI como decía el runbook. Se construyó y desplegó `servicio-normalizacion/` (FastAPI, `POST /aterrizar`, mismo patrón que `servicio-razonamiento`). Daniel armó en n8n (guiado paso a paso): credencial OAuth de Google Drive nueva (Google Cloud Console, cliente tipo *Web*, distinto del tipo *Desktop* que ya usaba `autorizar_drive.py`) + primer workflow real: `Google Drive Trigger` (carpeta `tenant_002`, evento "File Updated") → `Google Drive` (Download) → `HTTP Request` a `servicio-normalizacion`. **Corrida real con `ventas.xlsx` (184 kB, 7021 filas)** — quedaron cargadas en `nymoflow_bronze.tenant_002.raw_ingestions`, verificado contra la base. Faltan las ramas de `tenant_003`/`004`/`005` (mismo patrón, `005` con evento "File Created" en vez de "Updated").
+
+**3 bugs reales encontrados y corregidos en el camino** (ninguno era solo de documentación — los tres habrían roto una ejecución real):
+1. `docs/18` paso 1/3 usaba `psql -f /opt/flow/archivo.sql` contra `docker exec` — falla siempre, esa ruta no está montada dentro del contenedor. Corregido a redirección por `stdin` (`< archivo`).
+2. La migración 006 no tiene `\connect` entre sus 4 secciones (bronze/silver/gold/core) — correrla completa contra una sola base no falla, **crea las 4 capas mezcladas en esa base**, sin ningún error visible. Corregido extrayendo cada sección a un archivo aparte antes de aplicarla.
+3. `_aterrizar_crudo()` en `ingesta.py` no pasaba los valores por `_limpiar()` — un `NaN` de pandas (celda vacía en un Excel real) llegaba a `json.dumps()` como el literal Python `NaN`, inválido en JSON; Postgres rechazaba el `INSERT` en la columna `jsonb`. Encontrado recién al probar `ventas.xlsx` real desde n8n (los DataFrames sintéticos de las pruebas nunca tienen huecos). Corregido, redesplegado, revalidado con el mismo archivo real: 7021 filas, 0 con `NaN` literal.
+
+**Estado real al cierre**: Fase A (Ingesta→Bronze) del plan en `docs/23` — A1 a A6 y A9 completos (7/9), A8 parcial (1 de 4 ramas de Drive en n8n), A7 (credenciales Postgres de n8n por base + búsqueda de `tenant_users` en 2 pasos) todavía sin tocar. Fases B (Bronze→Silver) y C (Silver→Gold) siguen sin arrancar en el servidor — el código base de B existe (`servicio-normalizacion/main.py` solo tiene `/aterrizar`, falta el segundo endpoint de normalización a Silver).
+
 ## Reparto de trabajo (actualizado 2026-08-06)
 El 2026-07-31 Daniel había confirmado que cubría hasta el Paso 6-7 y dejaba todo el Paso 8 en adelante a cargo de Sergio. Para el 2026-08-03 Daniel ya había avanzado nodos 1-4 y se reservó los nodos 10-11. El 2026-08-04 se rediseñó el Paso 8 (las 3 categorías fijas de intención se reemplazan por el servicio de razonamiento en Python — ver `docs/06-arquitectura-tecnica.md` sección 9.1) sin cambiar quién hacía qué: Sergio seguía a cargo de construir ese servicio.
 

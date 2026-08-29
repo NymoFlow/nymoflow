@@ -45,7 +45,7 @@ Dos ramas, según si la fuente tiene API propia o no:
 **Rama 1 — la fuente ya devuelve datos estructurados**: un script Python llama la API y escribe directo en `raw_ingestions`, en el esquema del cliente dentro de `nymoflow_bronze`. No hay archivo de por medio. Hoy no hay ningún cliente real conectado así todavía — se construye el primer caso cuando aparezca (Siigo/Alegra/DIAN, ya identificados en `docs/06`), con este mismo patrón.
 
 **Rama 2 — la fuente entrega archivos (Excel, PDF, foto)** — 2 procesos separados:
-1. **Copia** — trae el archivo tal cual, sin abrirlo, a un bucket (Backblaze B2 — ya está contratado para los backups de Postgres, se reutiliza, no se suma otro proveedor).
+1. **Copia** — trae el archivo tal cual, sin abrirlo, a un bucket **MinIO, local, en el mismo servidor** (Docker, habla protocolo S3 — decisión 2026-08-26, detalle y por qué en `docs/18` paso 5; en corto: se había asumido que ya existía una cuenta de Backblaze en uso para los backups de Postgres y no era cierto, así que se decidió de cero, y con solo tenants dummy hoy no hay razón para pagar un proveedor externo todavía. Migrar a almacenamiento externo queda anotado como obligatorio antes del primer cliente real pagado).
 2. **Carga** — otro proceso, aparte, que toma lo que ya está en el bucket y mete su contenido en `raw_ingestions`. Ya existe: `laboratorio-tenants/ingesta.py`. Le falta la parte de copiar el original al bucket (hoy solo lee y descarta el archivo).
 
 **Nota, ya resuelta en `docs/19`**: hasta cerrar Bronze, `ingesta.py` no se detenía ahí — después de aterrizar el crudo, en el mismo paso y la misma conexión, ya normalizaba y escribía en `entities`/`events` (eso es Silver, la siguiente etapa). Con la separación por base de datos esa mezcla ya no es válida — ninguna conexión puede escribir en dos bases a la vez. `docs/19` (sección 1.1) lo separa: `ingesta.py` queda acotado solo a esta etapa (aterrizar en Bronze), y la normalización a Silver se mueve a un servicio nuevo, con su propia conexión — ver `docs/19`/`20`.
@@ -66,8 +66,9 @@ Con esto se prueba el flujo entero (Drive → bucket → `ingesta.py` → `nymof
 ## Qué falta
 
 - [ ] Crear las 4 bases de datos (`migraciones/005_bases_por_capa.sql`)
-- [ ] Bucket B2 + credenciales
+- [ ] Bucket local MinIO (Docker) + credenciales — `docs/18` paso 5
 - [ ] `ingesta.py`: agregar el paso de copia al bucket (hoy solo hace la carga)
+- [ ] Antes del primer cliente real pagado: migrar el bucket (y el backup de Postgres, mismo problema, `docs/06` línea 299) de MinIO local a almacenamiento externo — MinIO local no protege contra perder el servidor completo, solo se decidió así porque hoy solo hay tenants dummy
 - [ ] Columna `slug` en `compartido.tenants` (`nymoflow_core`) — necesaria para que el sistema sepa a qué esquema, en cada una de las 4 bases, corresponde cada `tenant_id`
 - [ ] Migrar los datos reales de Tienda de Prueba desde la base vieja (`nymoflow`) a la estructura nueva, y aprovisionar los 4 esquemas dummy (vacíos) — `docs/18`
 - [ ] Integración de Drive (Daniel) + generador de datos dummy (Sergio) — tarea de arriba

@@ -74,8 +74,9 @@ Este README es el único índice de documentación estratégica — no hay otro 
 - [docs/15-runbook-servidor-daniel.md](./docs/15-runbook-servidor-daniel.md) — pasos literales para aplicar el rediseño al servidor real
 - [docs/16-revision-arquitectura-mvp.md](./docs/16-revision-arquitectura-mvp.md) — auditoría: arquitectura definida vs. lo construido y probado — matriz de cumplimiento, GAP analysis, plan de 4 semanas
 - [docs/17-etapa-ingesta-capa-bronze.md](./docs/17-etapa-ingesta-capa-bronze.md) — arquitectura de la Etapa 1 (Ingesta→Bronze): 4 bases de datos por capa (bronze/silver/gold/core), esquema por cliente dentro de cada una, archivos vs. APIs, sin IA en esta etapa
-- [docs/18-runbook-capa-bronze-daniel.md](./docs/18-runbook-capa-bronze-daniel.md) — pasos técnicos literales para construir lo de `docs/17`: las 4 bases, esquema del cliente de prueba, mover sus datos, bucket B2
+- [docs/18-runbook-capa-bronze-daniel.md](./docs/18-runbook-capa-bronze-daniel.md) — pasos técnicos literales para construir lo de `docs/17`: las 4 bases, esquema del cliente de prueba, mover sus datos, bucket local con MinIO (decisión 2026-08-26, con plan de migrar a externo antes del primer cliente real)
 - [docs/19-etapa-bronze-silver.md](./docs/19-etapa-bronze-silver.md) a [docs/22-runbook-silver-gold-daniel.md](./docs/22-runbook-silver-gold-daniel.md) — procesamiento Bronze→Silver→Gold sobre las 4 bases por capa (`docs/17`), y el perfil del cliente
+- [docs/23-plan-de-trabajo-bronze-silver-gold.md](./docs/23-plan-de-trabajo-bronze-silver-gold.md) — consolida los checklists de `docs/17`/`19`/`21` en un solo orden de ejecución: qué depende de qué, quién (Sergio/Daniel), y el próximo paso concreto
 - [schema.sql](./schema.sql) — schema Postgres ejecutable, debe mantenerse igual a la sección 3 de `06-arquitectura-tecnica.md`
 - [BITACORA.md](./BITACORA.md) — log real de lo ejecutado en el servidor, sesión por sesión, con lo que sí quedó corriendo y lo que sigue pendiente
 

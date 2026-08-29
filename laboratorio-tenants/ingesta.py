@@ -42,6 +42,17 @@ laboratorio/CLI, encadenando las dos con conexiones distintas — en
 `servicio-normalizacion` (producción, docs/20) son dos pasos HTTP
 separados, no una sola llamada.
 
+**Agregado 2026-08-28 (docs/17 Rama 2, docs/18 paso 7)**: `aterrizar_en_bronze()`
+ahora sube el archivo original, tal cual, a un bucket (`_copiar_a_bucket()`)
+ANTES de leerlo con pandas — hasta ahora se leía y se descartaba, sin
+guardar el original en ningún lado. El bucket es MinIO local hoy (`docs/18`
+paso 5); nombres de variable (`BUCKET_*`) y de función (`_copiar_a_bucket`,
+no `_copiar_a_b2`) son genéricos a propósito, para que migrar a un
+proveedor externo más adelante no toque este código, solo `.env`. Orden
+importante: sube al bucket primero, inserta en Postgres después — si el
+`INSERT` falla, el archivo ya está a salvo y se puede reintentar solo la
+parte de Postgres.
+
 Idempotente para entidades (no duplica si se corre dos veces — busca por
 `attributes.external_id` antes de insertar). Para eventos, la carga diaria
 usa `--desde-fecha` para traer solo lo nuevo, no reprocesar el archivo
@@ -55,8 +66,11 @@ Uso:
 Requiere DB_HOST, DB_USER, DB_PASSWORD (mismo servidor Postgres que
 servicio-razonamiento/main.py, pero SIN DB_NAME -- desde la separación en
 4 bases por capa, `dbname` se decide por función según qué capa toca,
-nunca por variable de entorno, ver `conectar()`) y, solo para el camino
-2, ANTHROPIC_API_KEY.
+nunca por variable de entorno, ver `conectar()`); BUCKET_ENDPOINT,
+BUCKET_ACCESS_KEY, BUCKET_SECRET_KEY, BUCKET_NAME, BUCKET_USE_SSL (MinIO
+local hoy, docs/18 paso 5 -- nombres genéricos para poder migrar a un
+proveedor externo sin tocar código, ver `_cliente_bucket()`); y, solo
+para el camino 2, ANTHROPIC_API_KEY.
 """
 
 import argparse
@@ -66,6 +80,7 @@ import re
 from datetime import date, datetime
 from pathlib import Path
 
+import boto3
 import pandas as pd
 import psycopg2
 import psycopg2.extras
@@ -365,7 +380,7 @@ def resolver_mapeo(carpeta: str, archivo: str, ruta: Path, costos=None) -> tuple
     return mapeo, "automatico", comparacion
 
 
-def _aterrizar_crudo(conn, tenant_id: str, source: str, df: pd.DataFrame) -> None:
+def _aterrizar_crudo(conn, tenant_id: str, source: str, df: pd.DataFrame, archivo_url: str | None = None) -> None:
     """Bronze (docs/06 sección 3.1, `raw_ingestions`) — corrige un gap real
     encontrado en la auditoría del 2026-08-11 (docs/16 sección B.3): esta
     tabla existía en el schema desde el principio pero ningún código la
@@ -374,28 +389,79 @@ def _aterrizar_crudo(conn, tenant_id: str, source: str, df: pd.DataFrame) -> Non
     normalizar — si más adelante cambia la lógica de mapeo, queda el crudo
     para reprocesar sin haber perdido el dato original.
 
+    `archivo_url` (agregado 2026-08-28, docs/18 paso 7) es la clave que
+    devolvió `_copiar_a_bucket()` — el puntero al archivo ORIGINAL en el
+    bucket, no el contenido ya parseado que sí guarda `raw_payload`. Mismo
+    valor para las N filas de un mismo archivo.
+
     Simplificación deliberada: se marca `processed=true` de una (esta
     carga es síncrona, no hay cola async todavía) y no se enlaza
     `processed_into_event_id` fila por fila — el join exacto crudo→evento
     normalizado no es necesario para cumplir "trazabilidad de origen", solo
-    "que quede guardado lo que llegó"."""
+    "que quede guardado lo que llegó".
+
+    **Bug real encontrado 2026-08-28, probando A8 con un archivo real de
+    Drive** (`tenant_002/ventas.xlsx`, celda de SKU vacía): sin pasar cada
+    valor por `_limpiar()`, un `NaN` de pandas (celda vacía) llegaba tal
+    cual a `json.dumps()`, que lo escribe como el literal `NaN` -- válido
+    en Python, **no** es JSON válido, y Postgres rechaza el `INSERT` en la
+    columna `jsonb` con "invalid input syntax for type json". Las pruebas
+    nunca lo agarraron porque usan DataFrames sintéticos sin huecos --
+    hizo falta un Excel real para que apareciera. `_limpiar()` ya existía
+    (la usan `normalizar_entidades`/`normalizar_eventos`) pero acá, en
+    Bronze, nunca se aplicaba -- correcto ahora: NaN/NaT se guardan como
+    `null` en el JSON, que sí es válido."""
     filas = df.to_dict("records")
     with conn.cursor() as cur:
         for fila in filas:
+            fila_limpia = {campo: _limpiar(valor) for campo, valor in fila.items()}
             cur.execute(
-                "INSERT INTO raw_ingestions (tenant_id, source, raw_payload, processed) VALUES (%s, %s, %s, true)",
-                (tenant_id, source, psycopg2.extras.Json(fila, dumps=lambda v: json.dumps(v, default=str))),
+                "INSERT INTO raw_ingestions (tenant_id, source, raw_payload, archivo_url, processed) VALUES (%s, %s, %s, %s, true)",
+                (tenant_id, source, psycopg2.extras.Json(fila_limpia, dumps=lambda v: json.dumps(v, default=str)), archivo_url),
             )
     conn.commit()
 
 
-def aterrizar_en_bronze(conn_bronze, tenant_id: str, ruta: Path) -> pd.DataFrame:
+def _cliente_bucket():
+    """Cliente S3 apuntando al bucket configurado por `BUCKET_*` -- MinIO
+    local hoy (docs/18 paso 5), migrable a un proveedor externo (B2/R2)
+    sin tocar código, solo cambiando estas 5 variables de entorno."""
+    usa_ssl = os.environ.get("BUCKET_USE_SSL", "true") == "true"
+    return boto3.client(
+        "s3",
+        endpoint_url=f"{'https' if usa_ssl else 'http'}://{os.environ['BUCKET_ENDPOINT']}",
+        aws_access_key_id=os.environ["BUCKET_ACCESS_KEY"],
+        aws_secret_access_key=os.environ["BUCKET_SECRET_KEY"],
+    )
+
+
+def _copiar_a_bucket(ruta: Path, tenant_slug: str, fuente: str, cliente=None) -> str:
+    """Sube el archivo original tal cual, SIN abrirlo, al bucket -- docs/17
+    Rama 2: "Copia" (este paso) es un proceso separado de "Carga"
+    (`aterrizar_en_bronze()`, que lo llama primero). `cliente` es
+    inyectable a propósito -- sin esto, cada prueba de
+    `aterrizar_en_bronze()` necesitaría un bucket real corriendo; con
+    `cliente=None` (uso normal) arma uno real con `_cliente_bucket()`."""
+    cliente = cliente or _cliente_bucket()
+    clave = f"{tenant_slug}/{fuente}/{date.today().strftime('%Y-%m')}/{ruta.name}"
+    cliente.upload_file(str(ruta), os.environ["BUCKET_NAME"], clave)
+    return clave
+
+
+def aterrizar_en_bronze(conn_bronze, tenant_id: str, tenant_slug: str, ruta: Path, cliente_bucket=None) -> pd.DataFrame:
     """Aterriza el archivo en Bronze (`raw_ingestions`) -- `conn_bronze`
     tiene que ser una conexión a `nymoflow_bronze`, y esta función nunca
     toca Silver ni Core (docs/19 sección 1.1). Devuelve el DataFrame ya
-    leído para que `normalizar_a_silver()` no tenga que releer el archivo."""
+    leído para que `normalizar_a_silver()` no tenga que releer el archivo.
+
+    `tenant_slug` es nuevo (2026-08-28, docs/18 paso 7) -- antes esta
+    función solo recibía `tenant_id` (UUID), pero la clave del bucket
+    necesita el slug legible, no el UUID. Orden importante: sube al bucket
+    ANTES de leer/insertar -- si el `INSERT` de abajo falla, el archivo ya
+    quedó a salvo y se puede reintentar solo la parte de Postgres."""
+    clave = _copiar_a_bucket(ruta, tenant_slug, ruta.stem, cliente_bucket)
     df = pd.read_excel(ruta) if ruta.suffix == ".xlsx" else pd.read_csv(ruta)
-    _aterrizar_crudo(conn_bronze, tenant_id, f"archivo:{ruta.name}", df)
+    _aterrizar_crudo(conn_bronze, tenant_id, f"archivo:{ruta.name}", df, archivo_url=clave)
     return df
 
 
@@ -453,7 +519,7 @@ def normalizar_a_silver(conn_silver, conn_core, tenant_id: str, df: pd.DataFrame
     return {"tipo": "evento", "insertados": insertados, "procesadas": len(filas)}
 
 
-def cargar_archivo(conn_bronze, conn_silver, conn_core, tenant_id: str, ruta: Path, mapeo: dict,
+def cargar_archivo(conn_bronze, conn_silver, conn_core, tenant_id: str, tenant_slug: str, ruta: Path, mapeo: dict,
                     desde_fecha: date | None, origen_mapeo: str = "manual") -> dict:
     """Conveniencia para el laboratorio/CLI: encadena aterrizaje + normalización,
     cada una con su conexión (nunca la misma para las dos). En
@@ -461,7 +527,7 @@ def cargar_archivo(conn_bronze, conn_silver, conn_core, tenant_id: str, ruta: Pa
     pasos HTTP separados, disparados por eventos distintos de n8n -- acá
     se encadenan en una sola función solo porque el CLI del laboratorio
     corre las dos cosas en la misma invocación."""
-    df = aterrizar_en_bronze(conn_bronze, tenant_id, ruta)
+    df = aterrizar_en_bronze(conn_bronze, tenant_id, tenant_slug, ruta)
     return normalizar_a_silver(conn_silver, conn_core, tenant_id, df, mapeo, desde_fecha, origen_mapeo)
 
 
@@ -512,11 +578,11 @@ def cargar_tenant(tenant_id: str, tenant_slug: str, desde_fecha: date | None = N
         # Entidades primero -- los eventos necesitan poder encontrarlas por external_id.
         for archivo, mapeo, origen, _comparacion in resueltos:
             if mapeo["tipo"] == "entidad":
-                r = cargar_archivo(conn_bronze, conn_silver, conn_core, tenant_id, ruta / archivo, mapeo, desde_fecha, origen)
+                r = cargar_archivo(conn_bronze, conn_silver, conn_core, tenant_id, tenant_slug, ruta / archivo, mapeo, desde_fecha, origen)
                 print(f"  {archivo} ({origen}): {r['nuevas']} entidades nuevas ({r['procesadas']} procesadas)")
         for archivo, mapeo, origen, _comparacion in resueltos:
             if mapeo["tipo"] == "evento":
-                r = cargar_archivo(conn_bronze, conn_silver, conn_core, tenant_id, ruta / archivo, mapeo, desde_fecha, origen)
+                r = cargar_archivo(conn_bronze, conn_silver, conn_core, tenant_id, tenant_slug, ruta / archivo, mapeo, desde_fecha, origen)
                 print(f"  {archivo} ({origen}): {r['insertados']} eventos insertados ({r['procesadas']} procesadas)")
     finally:
         conn_bronze.close()
@@ -536,7 +602,7 @@ def aterrizar_archivo_unico(tenant_id: str, tenant_slug: str, ruta: Path) -> Non
     siguiente."""
     conn_bronze = conectar_tenant("nymoflow_bronze", tenant_slug)
     try:
-        aterrizar_en_bronze(conn_bronze, tenant_id, ruta)
+        aterrizar_en_bronze(conn_bronze, tenant_id, tenant_slug, ruta)
     finally:
         conn_bronze.close()
 
