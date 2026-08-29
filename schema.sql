@@ -10,22 +10,6 @@
 -- BITACORA.md Etapa 08).
 
 -- ============================================================
--- Bronze — aterrizaje crudo
--- ============================================================
--- Todo lo que entra (documento, fila de Excel, respuesta de una API) se
--- guarda aquí primero, sin transformar. Si cambia la lógica de extracción
--- después, se reprocesa el crudo sin haber perdido el dato original.
-CREATE TABLE raw_ingestions (
-  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-  tenant_id UUID REFERENCES tenants(id),
-  source TEXT NOT NULL,              -- 'whatsapp_doc', 'gmail', 'excel_upload', 'dian_sync'
-  raw_payload JSONB NOT NULL,        -- el dato tal cual llegó, sin tocar
-  processed BOOLEAN DEFAULT false,
-  processed_into_event_id UUID REFERENCES events(id),
-  received_at TIMESTAMPTZ DEFAULT now()
-);
-
--- ============================================================
 -- Silver — modelo canónico (aplicado en la base real)
 -- ============================================================
 
@@ -65,6 +49,26 @@ CREATE TABLE events (
   amount NUMERIC,
   metadata JSONB,
   created_at TIMESTAMPTZ DEFAULT now()
+);
+
+-- ============================================================
+-- Bronze — aterrizaje crudo
+-- ============================================================
+-- Todo lo que entra (documento, fila de Excel, respuesta de una API) se
+-- guarda aquí primero, sin transformar. Si cambia la lógica de extracción
+-- después, se reprocesa el crudo sin haber perdido el dato original.
+-- (Movida después de tenants/events: sus columnas las referencian por FK,
+-- y CREATE TABLE no admite una referencia hacia adelante a una tabla que
+-- todavía no existe — bug real encontrado el 2026-08-13 al correr este
+-- archivo de punta a punta contra un Postgres limpio por primera vez.)
+CREATE TABLE raw_ingestions (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  tenant_id UUID REFERENCES tenants(id),
+  source TEXT NOT NULL,              -- 'whatsapp_doc', 'gmail', 'excel_upload', 'dian_sync'
+  raw_payload JSONB NOT NULL,        -- el dato tal cual llegó, sin tocar
+  processed BOOLEAN DEFAULT false,
+  processed_into_event_id UUID REFERENCES events(id),
+  received_at TIMESTAMPTZ DEFAULT now()
 );
 
 CREATE TABLE conversations (
