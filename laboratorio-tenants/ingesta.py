@@ -63,6 +63,31 @@ Uso:
     python ingesta.py --tenant tenant_002 --tenant-id <uuid> --desde-fecha 2026-08-12              # solo eventos nuevos desde esa fecha
     python ingesta.py --tenant tenant_006 --tenant-id <uuid> --archivo /tmp/cualquiera.csv          # SOLO aterriza ese archivo en Bronze (flujo n8n, docs/18 paso 9) -- no normaliza a Silver
 
+**Agregado 2026-08-29 (facturas de compra en PDF, `tenant_005`, mismos 8
+campos que ya promete `docs/taller-pdf-a-tabla.md`)**: un archivo que no
+es `.xlsx`/`.csv` (hoy: `.pdf`) no tiene filas que parsear con pandas —
+`aterrizar_en_bronze()` lo detecta y aterriza en Bronze como **un**
+registro de metadata (`_aterrizar_no_tabular()`: nombre, tipo, tamaño,
+`sha256`), no como N filas. Decisión de arquitectura tomada en sesión,
+explícita: **dos caminos posibles para Silver/Gold según el tipo de
+documento** — "dato estructurable" (una factura con campos fijos, como
+ésta) va a `entities`/`events`/`capacidades`, la misma tubería que ya
+existe; "texto documental" abierto (candidato futuro: `notas_agenda.txt`
+de `tenant_004`) necesitaría embeddings/vectorial/RAG, que hoy **no
+existe en ningún lado del proyecto** y no se construye todavía — no hay
+un solo documento real que lo necesite. Ver nota de decisión completa en
+`docs/19` sección 10.
+
+Para facturas (camino "estructurable"): `extraer_factura_pdf()` — mismo
+patrón que `proponer_mapeo()` (Claude, salida con JSON schema, nunca se
+aplica en silencio) pero la fuente es el documento completo, no columnas
+— y `normalizar_factura_a_silver()` — crea/reusa el proveedor como
+`entities.entity_type='proveedor'` (por NIT) y el evento de compra
+(`events.event_type='compra'`), reusando el mismo modelo genérico de
+Silver, sin tablas nuevas. `procesar_factura_compra()` encadena las 3
+partes (Bronze, extracción, Silver), mismo rol que `cargar_archivo()`
+para archivos tabulares.
+
 Requiere DB_HOST, DB_USER, DB_PASSWORD (mismo servidor Postgres que
 servicio-razonamiento/main.py, pero SIN DB_NAME -- desde la separación en
 4 bases por capa, `dbname` se decide por función según qué capa toca,
@@ -74,6 +99,8 @@ para el camino 2, ANTHROPIC_API_KEY.
 """
 
 import argparse
+import base64
+import hashlib
 import json
 import os
 import re
@@ -422,6 +449,34 @@ def _aterrizar_crudo(conn, tenant_id: str, source: str, df: pd.DataFrame, archiv
     conn.commit()
 
 
+TIPOS_TABULARES = {".xlsx", ".csv"}
+
+
+def _aterrizar_no_tabular(conn, tenant_id: str, source: str, ruta: Path, archivo_url: str) -> None:
+    """Bronze para un archivo que NO tiene filas/columnas que parsear con
+    pandas (hoy: `.pdf`) -- agregado 2026-08-29, encontrado en vivo
+    probando A8 con una factura real (`tenant_005`). A diferencia de
+    `_aterrizar_crudo()` (N filas, una por registro tabular), acá el
+    documento completo es la unidad: **una** fila de metadata, no el
+    contenido -- el contenido ya vive intacto en el bucket (`archivo_url`).
+    `sha256` es lo que agrega valor real acá: detecta si el mismo archivo
+    se subió dos veces (Drive reenvía, un proveedor manda la misma
+    factura otra vez) sin tener que abrirlo."""
+    contenido = ruta.read_bytes()
+    payload = {
+        "fileName": ruta.name,
+        "contentType": {".pdf": "application/pdf"}.get(ruta.suffix.lower(), "application/octet-stream"),
+        "size": len(contenido),
+        "sha256": hashlib.sha256(contenido).hexdigest(),
+    }
+    with conn.cursor() as cur:
+        cur.execute(
+            "INSERT INTO raw_ingestions (tenant_id, source, raw_payload, archivo_url, processed) VALUES (%s, %s, %s, %s, true)",
+            (tenant_id, source, psycopg2.extras.Json(payload), archivo_url),
+        )
+    conn.commit()
+
+
 def _cliente_bucket():
     """Cliente S3 apuntando al bucket configurado por `BUCKET_*` -- MinIO
     local hoy (docs/18 paso 5), migrable a un proveedor externo (B2/R2)
@@ -448,11 +503,19 @@ def _copiar_a_bucket(ruta: Path, tenant_slug: str, fuente: str, cliente=None) ->
     return clave
 
 
-def aterrizar_en_bronze(conn_bronze, tenant_id: str, tenant_slug: str, ruta: Path, cliente_bucket=None) -> pd.DataFrame:
+def aterrizar_en_bronze(conn_bronze, tenant_id: str, tenant_slug: str, ruta: Path, cliente_bucket=None) -> pd.DataFrame | None:
     """Aterriza el archivo en Bronze (`raw_ingestions`) -- `conn_bronze`
     tiene que ser una conexión a `nymoflow_bronze`, y esta función nunca
-    toca Silver ni Core (docs/19 sección 1.1). Devuelve el DataFrame ya
-    leído para que `normalizar_a_silver()` no tenga que releer el archivo.
+    toca Silver ni Core (docs/19 sección 1.1). Para un archivo tabular
+    (`.xlsx`/`.csv`) devuelve el DataFrame ya leído, para que
+    `normalizar_a_silver()` no tenga que releer el archivo.
+
+    **Agregado 2026-08-29**: para cualquier otro tipo (hoy: `.pdf`) no hay
+    filas que devolver -- se aterriza como metadata de un solo documento
+    (`_aterrizar_no_tabular()`) y devuelve `None`. El llamador (`servicio-
+    normalizacion`, `procesar_factura_compra()`) decide qué hacer con eso
+    según el tipo -- esta función no sabe nada de facturas ni de extracción,
+    solo de aterrizar en Bronze.
 
     `tenant_slug` es nuevo (2026-08-28, docs/18 paso 7) -- antes esta
     función solo recibía `tenant_id` (UUID), pero la clave del bucket
@@ -460,9 +523,170 @@ def aterrizar_en_bronze(conn_bronze, tenant_id: str, tenant_slug: str, ruta: Pat
     ANTES de leer/insertar -- si el `INSERT` de abajo falla, el archivo ya
     quedó a salvo y se puede reintentar solo la parte de Postgres."""
     clave = _copiar_a_bucket(ruta, tenant_slug, ruta.stem, cliente_bucket)
+    if ruta.suffix.lower() not in TIPOS_TABULARES:
+        _aterrizar_no_tabular(conn_bronze, tenant_id, f"archivo:{ruta.name}", ruta, archivo_url=clave)
+        return None
     df = pd.read_excel(ruta) if ruta.suffix == ".xlsx" else pd.read_csv(ruta)
     _aterrizar_crudo(conn_bronze, tenant_id, f"archivo:{ruta.name}", df, archivo_url=clave)
     return df
+
+
+MODELO_EXTRACCION_FACTURA = "claude-sonnet-5"
+
+# Los mismos 8 campos que docs/taller-pdf-a-tabla.md ya promete extraer a
+# mano frente al cliente -- no se inventó una lista nueva acá.
+GRAMATICA_FACTURA = """
+{
+  "numero_factura": "<string, o null si no aparece>",
+  "fecha_emision": "<AAAA-MM-DD, o null si no aparece>",
+  "nit_proveedor": "<string, o null si no aparece>",
+  "nombre_proveedor": "<string, o null si no aparece>",
+  "subtotal": "<number, o null si no aparece>",
+  "iva": "<number, o null si no aparece>",
+  "total": "<number, o null si no aparece>",
+  "concepto": "<string breve, o null si no aparece>",
+  "confianza": "alta" | "media" | "baja",
+  "notas": "<qué te hizo dudar, si aplica>"
+}
+"""
+
+
+class ExtraccionFacturaIncompleta(ValueError):
+    pass
+
+
+def _validar_extraccion_factura(extraccion: dict) -> None:
+    """Pura -- sin DB. `events.event_date` es NOT NULL -- si Claude no
+    encontró la fecha en el documento, mejor fallar acá con un mensaje
+    claro que insertar un dato inventado o dejar que Postgres reviente con
+    un error de columna. Mismo criterio que ya usa el resto del sistema
+    (`motor_ejecucion.py`: "todavía no implementada" en vez de inventar
+    un número)."""
+    if not extraccion.get("fecha_emision"):
+        raise ExtraccionFacturaIncompleta("no se encontró 'fecha_emision' en la factura -- no se puede crear el evento de compra sin fecha")
+    if extraccion.get("total") is None:
+        raise ExtraccionFacturaIncompleta("no se encontró 'total' en la factura")
+
+
+def extraer_factura_pdf(ruta: Path, costos=None) -> dict:
+    """Lee una factura de compra en PDF y extrae los mismos 8 campos que
+    `docs/taller-pdf-a-tabla.md` ya promete a mano (número, fecha, NIT,
+    proveedor, subtotal, IVA, total, concepto). Mismo espíritu que
+    `proponer_mapeo()` -- Claude, salida con JSON schema, nunca se aplica
+    en silencio -- pero la fuente acá es el documento completo, no
+    columnas de un archivo tabular. Requiere ANTHROPIC_API_KEY."""
+    import anthropic
+
+    client = anthropic.Anthropic()
+    pdf_b64 = base64.standard_b64encode(ruta.read_bytes()).decode("ascii")
+
+    respuesta = client.messages.create(
+        model=MODELO_EXTRACCION_FACTURA,
+        max_tokens=1024,
+        system=(
+            "Sos quien extrae datos de facturas de compra en PDF para "
+            "cargarlas a un sistema contable. Analizá el documento y "
+            f"devolvé exactamente esta forma:\n{GRAMATICA_FACTURA}\n"
+            "Si un campo no aparece en la factura, usá null -- nunca "
+            "inventes un valor. Si algo genera duda (calidad de escaneo, "
+            "campo ambiguo), marcá 'confianza' media/baja y explicá en "
+            "'notas' -- no lo ocultes para que la extracción se vea más limpia."
+        ),
+        messages=[{
+            "role": "user",
+            "content": [
+                {"type": "document", "source": {"type": "base64", "media_type": "application/pdf", "data": pdf_b64}},
+                {"type": "text", "text": "Extraé los datos de esta factura."},
+            ],
+        }],
+        output_config={
+            "format": {
+                "type": "json_schema",
+                "schema": {
+                    "type": "object",
+                    "properties": {
+                        "numero_factura": {"anyOf": [{"type": "string"}, {"type": "null"}]},
+                        "fecha_emision": {"anyOf": [{"type": "string"}, {"type": "null"}]},
+                        "nit_proveedor": {"anyOf": [{"type": "string"}, {"type": "null"}]},
+                        "nombre_proveedor": {"anyOf": [{"type": "string"}, {"type": "null"}]},
+                        "subtotal": {"anyOf": [{"type": "number"}, {"type": "null"}]},
+                        "iva": {"anyOf": [{"type": "number"}, {"type": "null"}]},
+                        "total": {"anyOf": [{"type": "number"}, {"type": "null"}]},
+                        "concepto": {"anyOf": [{"type": "string"}, {"type": "null"}]},
+                        "confianza": {"type": "string", "enum": ["alta", "media", "baja"]},
+                        "notas": {"type": "string"},
+                    },
+                    "required": ["numero_factura", "fecha_emision", "nit_proveedor", "nombre_proveedor",
+                                 "subtotal", "iva", "total", "concepto", "confianza", "notas"],
+                    "additionalProperties": False,
+                },
+            }
+        },
+    )
+    if costos is not None:
+        costos.registrar(MODELO_EXTRACCION_FACTURA, respuesta.usage)
+
+    extraccion = json.loads(next(b.text for b in respuesta.content if b.type == "text"))
+    _validar_extraccion_factura(extraccion)
+    return extraccion
+
+
+def normalizar_factura_a_silver(conn_silver, tenant_id: str, extraccion: dict) -> dict:
+    """Traduce lo que devolvió `extraer_factura_pdf()` a Silver -- SIN
+    tablas nuevas, reusando exactamente el mismo modelo genérico que ya
+    usan los archivos tabulares: el proveedor es una `entities.entity_type
+    ='proveedor'` (upsert por NIT, idempotente -- mismo criterio que
+    `normalizar_entidades()`), y la compra un `events.event_type='compra'`
+    enlazado a esa entidad, con lo que no encaja en columnas reales
+    (`numero_factura`, `subtotal`, `iva`, `concepto`) en `metadata`.
+
+    Así "cuánto le compré a este proveedor" o "cuánto gasté en insumos
+    este mes" son preguntas que ya sabe responder el motor de capacidades
+    existente, sumando `events.amount` -- no hace falta nada nuevo en Gold.
+
+    Sin pruebas automatizadas todavía -- mismo estado honesto que
+    `normalizar_a_silver()` (ver su docstring): requiere Postgres real,
+    no se armó un fake de `fetchone()` para esto en esta sesión."""
+    nit = extraccion.get("nit_proveedor") or "sin_nit"
+    with conn_silver.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
+        cur.execute(
+            "SELECT id FROM entities WHERE tenant_id=%s AND entity_type='proveedor' AND attributes->>'external_id'=%s",
+            (tenant_id, nit),
+        )
+        proveedor = cur.fetchone()
+        proveedor_nuevo = proveedor is None
+        if proveedor_nuevo:
+            cur.execute(
+                "INSERT INTO entities (tenant_id, entity_type, name, attributes) VALUES (%s,'proveedor',%s,%s) RETURNING id",
+                (tenant_id, extraccion.get("nombre_proveedor") or nit,
+                 psycopg2.extras.Json({"external_id": nit, "nit": nit})),
+            )
+            proveedor = cur.fetchone()
+
+        cur.execute(
+            "INSERT INTO events (tenant_id, entity_id, event_type, event_date, amount, metadata) "
+            "VALUES (%s,%s,'compra',%s,%s,%s)",
+            (tenant_id, proveedor["id"], extraccion["fecha_emision"], extraccion["total"],
+             psycopg2.extras.Json({
+                 "numero_factura": extraccion.get("numero_factura"),
+                 "nombre_proveedor": extraccion.get("nombre_proveedor"),
+                 "subtotal": extraccion.get("subtotal"),
+                 "iva": extraccion.get("iva"),
+                 "concepto": extraccion.get("concepto"),
+             })),
+        )
+    conn_silver.commit()
+    return {"tipo": "compra", "proveedor_id": str(proveedor["id"]), "proveedor_nuevo": proveedor_nuevo}
+
+
+def procesar_factura_compra(conn_bronze, conn_silver, tenant_id: str, tenant_slug: str, ruta: Path,
+                             cliente_bucket=None, costos=None) -> dict:
+    """Orquesta Bronze + extracción + Silver para una factura de compra en
+    PDF -- mismo rol que `cargar_archivo()` cumple para archivos
+    tabulares, cada paso con su propia conexión (docs/19 sección 1.1)."""
+    aterrizar_en_bronze(conn_bronze, tenant_id, tenant_slug, ruta, cliente_bucket)  # None -- ver docstring
+    extraccion = extraer_factura_pdf(ruta, costos)
+    return normalizar_factura_a_silver(conn_silver, tenant_id, extraccion)
 
 
 def normalizar_a_silver(conn_silver, conn_core, tenant_id: str, df: pd.DataFrame, mapeo: dict,
@@ -520,14 +744,22 @@ def normalizar_a_silver(conn_silver, conn_core, tenant_id: str, df: pd.DataFrame
 
 
 def cargar_archivo(conn_bronze, conn_silver, conn_core, tenant_id: str, tenant_slug: str, ruta: Path, mapeo: dict,
-                    desde_fecha: date | None, origen_mapeo: str = "manual") -> dict:
+                    desde_fecha: date | None, origen_mapeo: str = "manual", cliente_bucket=None) -> dict:
     """Conveniencia para el laboratorio/CLI: encadena aterrizaje + normalización,
     cada una con su conexión (nunca la misma para las dos). En
     `servicio-normalizacion` (producción, docs/20) estas dos llamadas son
     pasos HTTP separados, disparados por eventos distintos de n8n -- acá
     se encadenan en una sola función solo porque el CLI del laboratorio
-    corre las dos cosas en la misma invocación."""
-    df = aterrizar_en_bronze(conn_bronze, tenant_id, tenant_slug, ruta)
+    corre las dos cosas en la misma invocación.
+
+    Defensivo (2026-08-29): `cargar_tenant()` solo lista `.csv`/`.xlsx` en
+    la carpeta del tenant, así que esta función nunca debería recibir un
+    archivo no tabular en la práctica -- pero si algún día pasa, mejor un
+    mensaje claro acá que un `TypeError` de `normalizar_a_silver()`
+    intentando iterar un `None` como si fuera un DataFrame."""
+    df = aterrizar_en_bronze(conn_bronze, tenant_id, tenant_slug, ruta, cliente_bucket)
+    if df is None:
+        return {"tipo": "no_tabular", "nota": f"{ruta.name} no es tabular -- aterrizado en Bronze, sin normalizar (usar procesar_factura_compra() para facturas)"}
     return normalizar_a_silver(conn_silver, conn_core, tenant_id, df, mapeo, desde_fecha, origen_mapeo)
 
 

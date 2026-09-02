@@ -6,6 +6,7 @@ esta sesión por falta de acceso — ver docs/13-plan-de-trabajo-mvp.md Fase 2.
 Correr con: pytest laboratorio-tenants/tests/test_ingesta.py -v
 """
 
+import hashlib
 import json
 import sys
 from datetime import date
@@ -269,3 +270,78 @@ def test_conectar_tenant_valida_slug_antes_de_leer_variables_de_entorno(monkeypa
     monkeypatch.delenv("DB_HOST", raising=False)
     with pytest.raises(KeyError):
         ingesta.conectar_tenant("nymoflow_bronze", "tienda_prueba")
+
+
+# ---------------------------------------------------------------------------
+# Archivos no tabulares (PDF) -- agregado 2026-08-29, encontrado en vivo
+# probando A8 con una factura real de tenant_005: aterrizar_en_bronze()
+# asumía que todo era CSV/XLSX y reventaba con un archivo binario.
+# ---------------------------------------------------------------------------
+
+def test_aterrizar_no_tabular_inserta_un_solo_registro_de_metadata(tmp_path):
+    archivo = tmp_path / "factura.pdf"
+    archivo.write_bytes(b"%PDF-1.4 contenido de prueba, no es un PDF real")
+    conn = _ConexionFalsa()
+
+    ingesta._aterrizar_no_tabular(conn, "tenant-x", "archivo:factura.pdf", archivo, archivo_url="tenant_005/factura/2026-08/factura.pdf")
+
+    inserts = [v for q, v in conn.consultas if q == "INSERT"]
+    assert len(inserts) == 1  # el documento completo es la unidad, no una fila por algo
+    assert conn.commits == 1
+    payload = inserts[0][2].adapted
+    assert payload["fileName"] == "factura.pdf"
+    assert payload["contentType"] == "application/pdf"
+    assert payload["size"] == len(archivo.read_bytes())
+    assert payload["sha256"] == hashlib.sha256(archivo.read_bytes()).hexdigest()
+
+
+def test_aterrizar_en_bronze_pdf_devuelve_none_pero_igual_sube_al_bucket(tmp_path, monkeypatch):
+    monkeypatch.setenv("BUCKET_NAME", "nymoflow-raw")
+    archivo = tmp_path / "factura.pdf"
+    archivo.write_bytes(b"contenido binario cualquiera")
+    conn_bronze = _ConexionFalsa()
+    cliente_bucket = _ClienteBucketFalso()
+
+    df = ingesta.aterrizar_en_bronze(conn_bronze, "tenant-x", "tenant_005", archivo, cliente_bucket)
+
+    assert df is None  # no hay filas que devolver -- no es tabular
+    assert len(cliente_bucket.subidas) == 1  # el original sí se sube al bucket, igual que un tabular
+    inserts = [q for q, _v in conn_bronze.consultas if q == "INSERT"]
+    assert len(inserts) == 1  # una sola fila de metadata, no N filas
+
+
+def test_cargar_archivo_no_revienta_con_un_archivo_no_tabular(tmp_path, monkeypatch):
+    # Defensivo -- en la práctica cargar_tenant() nunca le pasa un PDF a
+    # esta función (solo lista .csv/.xlsx), pero si algún día pasa, debe
+    # devolver algo claro, no un TypeError iterando un DataFrame None.
+    monkeypatch.setenv("BUCKET_NAME", "nymoflow-raw")
+    archivo = tmp_path / "factura.pdf"
+    archivo.write_bytes(b"contenido binario cualquiera")
+    conn_bronze, conn_silver, conn_core = _ConexionFalsa(), _ConexionFalsa(), _ConexionFalsa()
+
+    resultado = ingesta.cargar_archivo(conn_bronze, conn_silver, conn_core, "tenant-x", "tenant_005",
+                                        archivo, mapeo={}, desde_fecha=None, cliente_bucket=_ClienteBucketFalso())
+
+    assert resultado["tipo"] == "no_tabular"
+    assert len(conn_silver.consultas) == 0  # normalizar_a_silver ni se llamó
+
+
+# ---------------------------------------------------------------------------
+# Extracción de facturas (Silver) -- validación pura, sin llamar a Claude.
+# ---------------------------------------------------------------------------
+
+def test_validar_extraccion_factura_acepta_extraccion_completa():
+    extraccion = {"fecha_emision": "2026-04-17", "total": 63000, "nit_proveedor": "900123456"}
+    ingesta._validar_extraccion_factura(extraccion)  # no debe lanzar
+
+
+def test_validar_extraccion_factura_rechaza_sin_fecha():
+    extraccion = {"fecha_emision": None, "total": 63000}
+    with pytest.raises(ingesta.ExtraccionFacturaIncompleta):
+        ingesta._validar_extraccion_factura(extraccion)
+
+
+def test_validar_extraccion_factura_rechaza_sin_total():
+    extraccion = {"fecha_emision": "2026-04-17", "total": None}
+    with pytest.raises(ingesta.ExtraccionFacturaIncompleta):
+        ingesta._validar_extraccion_factura(extraccion)
