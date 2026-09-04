@@ -262,7 +262,7 @@ Diseño (`docs/17`-`22`) y código local (`ingesta.py` separado por capa, migrac
 
 ## Etapa 10 (continuación) · 3 ramas más de Drive en n8n + facturas PDF (2026-08-29)
 
-**Ramas de Drive completadas**: cada rama de `docs/18` paso 9 quedó con **2 triggers** por tenant (File Updated + File Created, convergiendo en el mismo Download→HTTP Request) — decisión de sesión, con el porqué (riesgo de datos vs. riesgo operativo de "1 workflow por tenant" vs. "1 workflow por cliente") documentado en `docs/17` sección "Quién orquesta" (tarea A11, futura, antes del primer cliente real). `tenant_002`, `tenant_003` y `tenant_005` verificados de punta a punta contra el servidor real; `tenant_004` sin confirmar en esta sesión.
+**Ramas de Drive completadas**: cada rama de `docs/18` paso 9 quedó con **2 triggers** por tenant (File Updated + File Created, convergiendo en el mismo Download→HTTP Request) — decisión de sesión, con el porqué (riesgo de datos vs. riesgo operativo de "1 workflow por tenant" vs. "1 workflow por cliente") documentado en `docs/17` sección "Quién orquesta" (tarea A11, futura, antes del primer cliente real). Los 4 tenants (`tenant_002` a `tenant_005`) verificados de punta a punta contra el servidor real — `tenant_004` confirmado el 2026-09-03, cierra A8 del todo.
 
 **Bug real encontrado armando `tenant_005`**: `aterrizar_en_bronze()` asumía que todo archivo era `.xlsx`/`.csv` — revienta con un `UnicodeDecodeError` al recibir una factura de compra en PDF (que `tenant_005` sí manda, `facturas_compra/*.pdf`, mismo nivel que sus archivos tabulares en Drive, sin subcarpeta). Esto llevó a una decisión de arquitectura real, no solo un fix:
 
@@ -273,7 +273,7 @@ Diseño (`docs/17`-`22`) y código local (`ingesta.py` separado por capa, migrac
 
 **Infra**: se expuso el puerto de Postgres (`127.0.0.1:5432:5432`, solo loopback del servidor) para que Daniel pueda conectar un cliente gráfico (VS Code, TablePlus) vía túnel SSH — antes Postgres solo era alcanzable entre contenedores. `docker-compose.yml` respaldado antes de tocarlo, los otros 6 servicios no se reiniciaron.
 
-**Estado real al cierre (segunda sesión, 2026-08-29)**: Fase A — 10/13 tareas numeradas completas (falta A7, A10 y A11 son futuras no bloqueantes) + A12 (facturas PDF) completa + A13 (dedup de eventos) anotada para el futuro. `tenant_004` es lo único de A8 sin confirmar.
+**Estado real al cierre (segunda sesión, 2026-08-29; A8 cerrado del todo el 2026-09-03)**: Fase A — solo falta **A7** (credenciales Postgres de n8n por base + búsqueda de `tenant_users` en 2 pasos). Todo lo demás (A1-A6, A8, A9, A12) completo y verificado; A10, A11, A13 son futuras no bloqueantes, con fecha propia (antes del primer cliente real).
 
 ## Reparto de trabajo (actualizado 2026-08-06)
 El 2026-07-31 Daniel había confirmado que cubría hasta el Paso 6-7 y dejaba todo el Paso 8 en adelante a cargo de Sergio. Para el 2026-08-03 Daniel ya había avanzado nodos 1-4 y se reservó los nodos 10-11. El 2026-08-04 se rediseñó el Paso 8 (las 3 categorías fijas de intención se reemplazan por el servicio de razonamiento en Python — ver `docs/06-arquitectura-tecnica.md` sección 9.1) sin cambiar quién hacía qué: Sergio seguía a cargo de construir ese servicio.
