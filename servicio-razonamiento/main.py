@@ -30,10 +30,26 @@ Pasos, en orden:
   pregunta puntual. El plan se ejecuta de inmediato (no espera aprobación
   de nadie para responder al cliente) y la capacidad queda guardada
   (`status='en_observacion'`) para reutilizarse después.
+
+**Agregado 2026-09-03 (docs/23 tarea nueva sobre A7)**: `/procesar` ahora
+guarda la conversación él mismo (`guardar_conversacion()`, en
+`nymoflow_core.<tenant_slug>.conversations`) — antes lo hacía el nodo 11
+de n8n con una consulta SQL estática, que solo puede apuntar a un esquema
+fijo (Postgres no permite parametrizar un nombre de esquema). Con varios
+clientes reales, ese nodo necesitaría saber a qué esquema escribir según
+el tenant, y hacerlo bien en SQL armado a mano en n8n es justo el tipo de
+riesgo que ya se blinda acá con `_SLUG_VALIDO`/`conectar_core()` (mismo
+patrón que `laboratorio-tenants/ingesta.py::conectar_tenant()`). Resultado:
+n8n deja de tener nodos Postgres — el nodo "Guardar conversación" se quita
+del workflow, ya no hace nada. Guardar sigue siendo best-effort: si falla,
+se loguea (`docker logs`) pero no bloquea la respuesta al cliente por
+WhatsApp — perder el registro de una conversación es peor que no tenerlo,
+pero no debería impedir que el cliente reciba su respuesta.
 """
 
 import json
 import os
+import re
 from datetime import date, timedelta
 
 import anthropic
@@ -104,6 +120,7 @@ anthropic_client = anthropic.Anthropic()  # lee ANTHROPIC_API_KEY del entorno
 
 class MensajeEntrante(BaseModel):
     tenant_id: str
+    tenant_slug: str  # agregado 2026-09-03 -- para guardar_conversacion(), ver docstring del módulo
     vertical: str
     user_phone: str
     text: str
@@ -131,6 +148,52 @@ def conectar_db():
         user=os.environ["DB_USER"],
         password=os.environ["DB_PASSWORD"],
     )
+
+
+_SLUG_VALIDO = re.compile(r"^[a-z][a-z0-9_]*$")
+
+
+def conectar_core(tenant_slug: str):
+    """Conexión a `nymoflow_core`, con `search_path` fijado al esquema del
+    cliente -- mismo patrón que `laboratorio-tenants/ingesta.py::conectar_tenant()`.
+    `dbname` va fijo a `nymoflow_core` (no viene de `DB_NAME`, que sigue
+    apuntando a `nymoflow` para todo lo demás -- capacidades/entities/events
+    no se movieron todavía, eso es Fase C, docs/21). Valida el slug antes
+    de interpolarlo -- `SET search_path` no admite parámetros (`%s`) como
+    un `INSERT`/`SELECT` normal, así que esta validación es la única
+    defensa contra un slug con SQL suelto."""
+    if not _SLUG_VALIDO.match(tenant_slug):
+        raise ValueError(f"slug de tenant inválido: {tenant_slug!r}")
+    conn = psycopg2.connect(
+        host=os.environ["DB_HOST"], dbname="nymoflow_core",
+        user=os.environ["DB_USER"], password=os.environ["DB_PASSWORD"],
+    )
+    with conn.cursor() as cur:
+        cur.execute(f"SET search_path TO {tenant_slug}, public")
+    return conn
+
+
+def guardar_conversacion(tenant_slug: str, tenant_id: str, user_phone: str, question: str, answer: str, costo_estimado: float) -> None:
+    """Guarda la conversación en `nymoflow_core.<tenant_slug>.conversations`
+    -- reemplaza al nodo 11 de n8n (docs/23, tarea sobre A7, 2026-09-03).
+    Best-effort a propósito: si falla, se loguea (queda en `docker logs`,
+    visible con el monitoreo que ya existe) pero no revienta `/procesar` --
+    perder el registro de una conversación es peor que no tenerlo, pero no
+    debería impedir que el cliente reciba su respuesta por WhatsApp."""
+    try:
+        conn = conectar_core(tenant_slug)
+        try:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "INSERT INTO conversations (tenant_id, user_phone, question, answer, costo_estimado) "
+                    "VALUES (%s, %s, %s, %s, %s)",
+                    (tenant_id, user_phone, question, answer, costo_estimado),
+                )
+            conn.commit()
+        finally:
+            conn.close()
+    except Exception as error:
+        print(f"[guardar_conversacion] FALLÓ para tenant_slug={tenant_slug!r}: {error}")
 
 
 def expirar_solicitudes_viejas(conn, tenant_id: str, user_phone: str) -> None:
@@ -942,6 +1005,10 @@ def procesar(mensaje: MensajeEntrante) -> dict:
         resultado["entity_id"] = ejecucion.get("entity_id")
         resultado["tipo_tarea"] = (
             "solicitud_nueva" if interpretacion.get("tipo_solicitud") == "solicitud_nueva" else "orden_usuario"
+        )
+        guardar_conversacion(
+            mensaje.tenant_slug, mensaje.tenant_id, mensaje.user_phone,
+            mensaje.text, resultado.get("respuesta", ""), resultado["costo_estimado"],
         )
         return resultado
     finally:

@@ -71,6 +71,8 @@ RETURNING slug, id;  -- guardar los 4 UUID, son el tenant_id real de cada dummy
 
 **Verificar**: `docker exec flow-postgres-1 psql -U n8n_flow -d nymoflow_core -c "SELECT slug, name, id FROM compartido.tenants;"` (sin `-it`, mismo motivo que el paso 1) — deben aparecer los 5, con `tienda_prueba` mostrando el mismo `id` que tiene hoy en `nymoflow.tenants`.
 
+**Agregado 2026-09-03 — correr `migraciones/008_tenant_users_compartido.sql` a continuación** (mismo `docker exec ... < archivo`, contra `nymoflow_core`): crea `compartido.tenant_users`. Corrección de arquitectura, no parte del diseño original de esta etapa — decisión de negocio (un solo número de WhatsApp compartido para todos los clientes, se identifica el tenant por el teléfono de quien escribe, no por a qué número le escribieron) hizo que `tenant_users` por esquema de cliente ya no sirviera: "Buscar tenant" (n8n) necesita preguntar "¿de quién es este teléfono?" sin saber antes a qué cliente pertenece, y eso no se puede responder con una sola consulta estática si `tenant_users` vive repartida en N esquemas. Detalle completo en el encabezado de esa migración. **Correr antes del paso 3** — `migraciones/006` ya asume que `compartido.tenant_users` existe (la sección `nymoflow_core` de ese archivo ya no crea `tenant_users` por cliente).
+
 ---
 
 ## Paso 3 — Aprovisionar Tienda de Prueba en las 4 bases + migrar sus datos reales
@@ -338,9 +340,26 @@ Llamar a `_copiar_a_bucket()` como la primera línea de `aterrizar_en_bronze()`,
 
 ## Paso 8 — Reconfigurar las credenciales Postgres de n8n
 
-Cada nodo Postgres de n8n que hoy apunta a `nymoflow` necesita apuntar a la base correcta según qué tabla consulta: `nymoflow_core` para `tenant_users`/`conversations`/`solicitudes_pendientes` (nodo 3 "Buscar tenant" y nodo 11 "Guardar conversación"), `nymoflow_silver` para `entities`/`events`, `nymoflow_bronze` para `raw_ingestions`. Esto implica **crear varias credenciales Postgres nuevas en n8n** (una por base), no reusar la credencial única de hoy — revisar nodo por nodo cuál usa cuál (`docs/06` sección 9: son 6 nodos vigentes, 1-4 y 10-11 — los antiguos 5-9 ya no existen como nodos de n8n, esa lógica vive en `servicio-razonamiento` desde el rediseño del 2026-08-11).
+**Alcance real, revisado 2026-09-03 contra los nodos tal como están hoy** (no el alcance más amplio que asumía la versión anterior de este párrafo): de los 6 nodos vigentes (`docs/06` sección 9: 1-4 y 10-11 — los antiguos 5-9 ya no existen como nodos de n8n, esa lógica vive en `servicio-razonamiento`), solo **2 son Postgres directo** — `Buscar tenant` (lee `tenant_users`/`tenants`) y `Guardar conversación` (escribe `conversations`). Ninguno de los 6 toca `entities`/`events`/`raw_ingestions` directo — eso lo maneja `servicio-razonamiento` con su propia conexión, que este paso **no toca** (sigue en `nymoflow`; migrar esa conexión es Fase C, `docs/21`, porque `capacidades`/`catalogo_formulas` todavía no se movieron a `nymoflow_core.compartido`). Alcanza con **una credencial nueva**, `Postgres - nymoflow_core` (host `postgres`, mismo usuario/password que la credencial vieja, `database: nymoflow_core`).
 
-**Problema real que este paso no resuelve solo, anotado para no ocultarlo**: el nodo 3 hoy hace `SELECT ... FROM tenant_users WHERE phone = <from>` contra una sola tabla compartida entre todos los clientes. Con la separación por esquema, `tenant_users` vive dentro de `nymoflow_core.<cliente>` — ya no hay una tabla única para buscar por teléfono sin saber antes a qué cliente pertenece. Resolución correcta: dos consultas encadenadas, no una — (1) `SELECT slug FROM compartido.tenants WHERE whatsapp_phone_id = <to>` (tabla sí compartida, sin ambigüedad) para saber el esquema, (2) recién ahí `SELECT ... FROM <slug>.tenant_users WHERE phone = <from>` para confirmar que el remitente es un usuario autorizado de ese cliente. **No bloqueante hoy** — Tienda de Prueba es el único cliente real en WhatsApp, así que el nodo 3 puede seguir apuntando fijo a su esquema mientras tanto — pero esto tiene que resolverse de verdad **antes del segundo cliente real en WhatsApp**, mismo criterio que ya advierte `docs/17`/`docs/18` para el aprovisionamiento de esquemas.
+**Decisión de negocio que cambió el diseño (2026-09-03)**: un solo número de WhatsApp compartido para todos los clientes — no uno por cliente, evita el costo/operación de verificar y mantener N números — identificando el tenant por el teléfono de **quien escribe**, no por a qué número le escribieron. Esto es lo que ya hacía la consulta original (`WHERE tu.phone = $1`, sin mirar `To` para nada), y significa que `tenant_users` **no puede** vivir repartida por esquema de cliente — sin eso, no hay forma de responder "¿de quién es este teléfono?" con una sola consulta estática (Postgres no permite parametrizar el nombre de un esquema). Por eso `migraciones/008_tenant_users_compartido.sql` (correr antes que esto, ver paso 2) movió `tenant_users` a `compartido.tenant_users` — resuelve el problema de raíz, no queda nada pendiente "antes del segundo cliente" como decía la versión anterior de este documento.
+
+1. Crear la credencial `Postgres - nymoflow_core` en n8n (UI: Credentials → + Add → Postgres — host `postgres`, database `nymoflow_core`, mismo user/password que ya usa `Postgres - nymoflow (negocio)`).
+2. Nodo **`Buscar tenant`**: cambiar la credencial a la nueva, y la query a:
+   ```sql
+   SELECT tu.id AS user_id, tu.tenant_id, tu.name AS user_name, tu.role, tu.is_admin,
+          t.name AS tenant_name, t.vertical, t.business_rules
+   FROM compartido.tenant_users tu
+   JOIN compartido.tenants t ON t.id = tu.tenant_id
+   WHERE tu.phone = $1
+   ```
+   (`Query Replacement` no cambia — sigue siendo `{{ $json.from }}`.)
+3. Nodo **`Guardar conversación`**: cambiar la credencial a la nueva, y la query a:
+   ```sql
+   INSERT INTO tienda_prueba.conversations (tenant_id, user_phone, question, answer, costo_estimado)
+   VALUES ($1, $2, $3, $4, $5)
+   ```
+   (`conversations` sí sigue siendo por esquema de cliente — a diferencia de `tenant_users`, es historial propio de cada uno, no un directorio de routing. `tienda_prueba` hardcodeado acá es el mismo atajo válido de siempre: único cliente real hoy.)
 
 **Verificar regresión** (no seguir si esto falla): mandar por WhatsApp real la misma pregunta ya documentada en `docs/15` ("¿Debería comprar el artículo A?") y confirmar que la respuesta sigue siendo la misma de siempre.
 

@@ -56,13 +56,14 @@ CREATE TABLE perfil_observaciones (
 
 ## 5. Estructura completa de `nymoflow_core`
 
-**`compartido`** (entre clientes del mismo rubro):
+**`compartido`** (entre todos los clientes, no solo del mismo rubro):
 - `tenants` — registro de todos los clientes
+- `tenant_users` — directorio de quién puede escribir y de qué cliente es cada uno (movido acá 2026-09-03, `migraciones/008` — un solo número de WhatsApp compartido para todos los clientes, se identifica el tenant por el teléfono de quien escribe; no es dato de negocio sensible, es routing, mismo criterio que `tenants`)
 - `capacidades` / `catalogo_formulas` — fórmulas por rubro
 - `capacidades_propuestas` — propuestas pendientes de revisión
 
 **`<cliente>`** (uno por cliente, nunca cruzado):
-- `tenant_users`, `tenant_integrations`, `source_mappings`, `tenant_data_dictionary`, `conversations`, `solicitudes_pendientes` (ya existentes, `docs/17`)
+- `tenant_integrations`, `source_mappings`, `tenant_data_dictionary`, `conversations`, `solicitudes_pendientes` (ya existentes, `docs/17`) — estas sí son específicas de cada cliente (credenciales de sus integraciones, su propio historial de conversación), a diferencia de `tenant_users`
 - `perfil_observaciones` — quién es el cliente, alimentado por agente, con revisión (sección 4)
 
 ## 6. Manejo de errores, monitoreo y seguridad

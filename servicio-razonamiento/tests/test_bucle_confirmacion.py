@@ -60,7 +60,7 @@ class ConexionFalsa:
 
 
 def _mensaje(text: str) -> "main.MensajeEntrante":
-    return main.MensajeEntrante(tenant_id="tenant-x", vertical="retail", user_phone="573000000000", text=text)
+    return main.MensajeEntrante(tenant_id="tenant-x", tenant_slug="tenant_x", vertical="retail", user_phone="573000000000", text=text)
 
 
 # ---------------------------------------------------------------------------
