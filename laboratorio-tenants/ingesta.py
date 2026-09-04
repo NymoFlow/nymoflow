@@ -193,7 +193,7 @@ Un mapeo tiene esta forma exacta:
   "event_type": "<solo si tipo=evento, ej. 'venta', 'pedido'>",
   "id_columna": "<solo si tipo=entidad: columna que identifica cada fila de forma única>",
   "entidad_columna": "<solo si tipo=evento: columna que dice a qué entidad pertenece este evento>",
-  "columnas": {"<campo_canonico>": "<columna_de_origen_exacta>", ...},
+  "columnas": [{"campo_canonico": "<campo_canonico>", "columna_origen": "<columna_de_origen_exacta>"}, ...],
   "formato_fecha": "<código strptime si la fecha no es AAAA-MM-DD, ej. '%d/%m/%Y', o null>",
   "metadata_columnas": ["<columnas que no encajan en ningún campo canónico pero vale la pena guardar>"],
   "confianza": "alta" | "media" | "baja",
@@ -258,7 +258,13 @@ def proponer_mapeo(nombre_archivo: str, columnas: list[str], muestra: list[dict]
 
     respuesta = client.messages.create(
         model=MODELO_MAPEO,
-        max_tokens=1024,
+        # 1024 se quedaba corto y cortaba el JSON a mitad de un string --
+        # bug real encontrado 2026-09-04, junto con el de additionalProperties
+        # (mismo intento fallido): la lista de pares para "columnas" es más
+        # verbosa que el objeto plano original, y algunos archivos tienen
+        # bastantes columnas -- 4096 da margen real, no es solo un número
+        # más grande porque sí.
+        max_tokens=4096,
         system=system,
         messages=[{"role": "user", "content": mensaje}],
         output_config={
@@ -272,7 +278,35 @@ def proponer_mapeo(nombre_archivo: str, columnas: list[str], muestra: list[dict]
                         "event_type": {"anyOf": [{"type": "string"}, {"type": "null"}]},
                         "id_columna": {"anyOf": [{"type": "string"}, {"type": "null"}]},
                         "entidad_columna": {"anyOf": [{"type": "string"}, {"type": "null"}]},
-                        "columnas": {"type": "object"},
+                        # Lista de pares, NO un objeto de claves libres --
+                        # bug real encontrado 2026-09-04, primera vez que
+                        # esta función corrió contra la API real de Claude
+                        # (docs/13 Fase 5 ya lo marcaba pendiente). Primer
+                        # intento, `{"type": "object"}` sin más: la API
+                        # rechaza el schema completo ("additionalProperties
+                        # must be explicitly set to false"). Segundo intento,
+                        # `"additionalProperties": {"type": "string"}`
+                        # (objeto tipado, sí válido en JSON Schema estándar):
+                        # la API también lo rechaza -- a diferencia de
+                        # OpenAI, Anthropic hoy NO soporta ninguna forma de
+                        # objeto de claves libres en salida estructurada,
+                        # solo "additionalProperties: false" a secas. No hay
+                        # forma de pedirle un dict con claves dinámicas --
+                        # se pide una lista de {campo_canonico, columna_origen}
+                        # (schema totalmente cerrado) y se arma el dict acá
+                        # abajo, en Python, después de recibir la respuesta.
+                        "columnas": {
+                            "type": "array",
+                            "items": {
+                                "type": "object",
+                                "properties": {
+                                    "campo_canonico": {"type": "string"},
+                                    "columna_origen": {"type": "string"},
+                                },
+                                "required": ["campo_canonico", "columna_origen"],
+                                "additionalProperties": False,
+                            },
+                        },
                         "formato_fecha": {"anyOf": [{"type": "string"}, {"type": "null"}]},
                         "metadata_columnas": {"type": "array", "items": {"type": "string"}},
                         "confianza": {"type": "string", "enum": ["alta", "media", "baja"]},
@@ -289,6 +323,12 @@ def proponer_mapeo(nombre_archivo: str, columnas: list[str], muestra: list[dict]
         costos.registrar(MODELO_MAPEO, respuesta.usage)
 
     mapeo = json.loads(next(b.text for b in respuesta.content if b.type == "text"))
+    # La API devuelve "columnas" como lista de pares (ver nota del schema
+    # arriba) -- se arma el dict acá, una sola vez, para que el resto del
+    # código (validar_mapeo_estructura, normalizar_entidades/eventos,
+    # comparar_mapeos, MAPEOS_REFERENCIA) siga viendo exactamente la misma
+    # forma de siempre y no tenga que enterarse de esta limitación de la API.
+    mapeo["columnas"] = {par["campo_canonico"]: par["columna_origen"] for par in mapeo["columnas"]}
     validar_mapeo_estructura(mapeo, columnas)  # revienta acá si Sonnet propuso algo que no calza, antes de guardarlo
     return mapeo
 
@@ -501,6 +541,17 @@ def _copiar_a_bucket(ruta: Path, tenant_slug: str, fuente: str, cliente=None) ->
     clave = f"{tenant_slug}/{fuente}/{date.today().strftime('%Y-%m')}/{ruta.name}"
     cliente.upload_file(str(ruta), os.environ["BUCKET_NAME"], clave)
     return clave
+
+
+def _descargar_de_bucket(clave: str, destino: Path, cliente=None) -> None:
+    """Lo inverso de `_copiar_a_bucket()` -- agregado 2026-09-04 (docs/19,
+    Etapa A/`servicio-normalizacion` `/normalizar`): la normalización a
+    Silver recibe `archivo_url` (la clave que ya devolvió el aterrizaje
+    en Bronze) y necesita el archivo real, no solo la clave, para poder
+    mapearlo/parsearlo. `cliente` inyectable, mismo motivo que en
+    `_copiar_a_bucket()` -- las pruebas no necesitan un bucket real."""
+    cliente = cliente or _cliente_bucket()
+    cliente.download_file(os.environ["BUCKET_NAME"], clave, str(destino))
 
 
 def aterrizar_en_bronze(conn_bronze, tenant_id: str, tenant_slug: str, ruta: Path, cliente_bucket=None) -> pd.DataFrame | None:

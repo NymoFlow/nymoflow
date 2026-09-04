@@ -285,6 +285,20 @@ Diseño (`docs/17`-`22`) y código local (`ingesta.py` separado por capa, migrac
 
 **Estado real al cierre (2026-09-04)**: Fase A completa — A1-A9 y A12, todo hecho y verificado contra el servidor real. A10/A11/A13 quedan como tareas futuras, no bloqueantes, con fecha propia (antes del primer cliente real pagado). Arranca Fase B (Bronze→Silver).
 
+## Etapa 11 · Fase B arranca — B1/B2 cerrados, con `/normalizar` probado contra la API real de Claude por primera vez (2026-09-04)
+
+**B1**: `migraciones/007` (`tenant_data_dictionary`/`indicadores`) aplicada contra el servidor real, mismo bug de "sin `\connect` entre secciones" que ya se había encontrado en la 006 — corregido con el mismo método (extraer cada sección).
+
+**B2**: segundo endpoint de `servicio-normalizacion`, `/normalizar` — descarga el archivo del bucket (`_descargar_de_bucket()`, nueva, lo inverso de `_copiar_a_bucket()`), resuelve el mapeo con Claude y normaliza a Silver. Esto fue la **primera vez que `proponer_mapeo()` corrió contra la API real** (`docs/13` Fase 5 ya lo marcaba pendiente desde hace semanas — solo tenía prueba de la parte pura). Encontró 3 bugs reales, uno detrás de otro, cada uno solo visible con la API real:
+
+1. El schema JSON de `columnas` era un objeto de claves libres (`{"type": "object"}`) — Anthropic rechaza el schema completo, no soporta esa forma en salida estructurada. Se probó `additionalProperties` tipado (`{"type": "string"}`, válido en JSON Schema estándar) — también rechazado, Anthropic hoy solo acepta `additionalProperties: false`. Solución real: `columnas` se pide como lista de `{campo_canonico, columna_origen}` (schema totalmente cerrado) y se convierte a dict en Python después de recibir la respuesta — el resto del código (`validar_mapeo_estructura`, `normalizar_entidades/eventos`, `MAPEOS_REFERENCIA`) no se entera del cambio.
+2. `max_tokens=1024` se quedaba corto con el formato nuevo (más verboso) — la respuesta se cortaba a mitad de un string JSON. Subido a 4096.
+3. `normalizar_a_silver()` necesita `tenant_data_dictionary` sin condición para cualquier archivo tipo entidad — la migración 007 asumía que los 4 tenants dummy "no la necesitan todavía" (eso era cierto para `indicadores`, no para esta). Creada para los 4.
+
+Probado de punta a punta con `tenant_003/inventario.csv` real (60 filas): mapeo propuesto por Claude razonable (`entity_type='producto'`, atributos `ubicacion`/`cantidad_disponible`), 60 entidades correctas en Silver, diccionario actualizado en Core con `status='sugerido'`. 26/26 pruebas automatizadas (2 nuevas: descarga del bucket, conversión de columnas con el cliente de Anthropic mockeado).
+
+**Hallazgo real sin resolver, anotado (`docs/23` tarea B14)**: en el camino se probó también `tenant_002/productos.xlsx` — tiene 2 hojas a propósito (dato de laboratorio realista: Hoja1 son notas sueltas, el catálogo real está en Hoja2, ver `laboratorio-tenants/README.md`). `pd.read_excel()` sin `sheet_name` siempre lee la primera — Claude propuso un mapeo razonable para datos que no eran el catálogo, y `entities.name` NULL rompió el `INSERT` (nada quedó a medias, la transacción no comitió). Necesita diseño real (¿cómo decide el sistema qué hoja usar? ¿se le muestran todas a Claude?) — no se resuelve hoy.
+
 ## Reparto de trabajo (actualizado 2026-08-06)
 El 2026-07-31 Daniel había confirmado que cubría hasta el Paso 6-7 y dejaba todo el Paso 8 en adelante a cargo de Sergio. Para el 2026-08-03 Daniel ya había avanzado nodos 1-4 y se reservó los nodos 10-11. El 2026-08-04 se rediseñó el Paso 8 (las 3 categorías fijas de intención se reemplazan por el servicio de razonamiento en Python — ver `docs/06-arquitectura-tecnica.md` sección 9.1) sin cambiar quién hacía qué: Sergio seguía a cargo de construir ese servicio.
 

@@ -8,11 +8,16 @@ intente. Este servicio reutiliza las funciones de
 `laboratorio-tenants/ingesta.py` (copiado a la imagen, ver Dockerfile)
 detrás de un endpoint HTTP, mismo patrón FastAPI que `servicio-razonamiento`.
 
-**Alcance de HOY, explícito**: solo `/aterrizar` (aterriza en Bronze, lo
-que ya hacía `ingesta.py --archivo` por CLI). La Etapa A (`normalizar_a_silver`,
-mapeo de columnas) y Etapa B (reglas de negocio) de `docs/19` siguen sin
-construir acá — es la siguiente pieza de este mismo servicio, no de uno
-nuevo. Cuando se construyan, este archivo crece; no se crea otro contenedor.
+**Agregado 2026-09-04 (`docs/19`/`20`, tarea B2 de `docs/23`)**: segundo
+endpoint, `/normalizar` — Etapa A completa (normaliza un archivo tabular
+ya aterrizado en Bronze a `entities`/`events` en Silver). Recibe
+`archivo_url` (la clave que ya devolvió `/aterrizar`), lo descarga del
+bucket (`ingesta.py::_descargar_de_bucket()`, lo inverso de
+`_copiar_a_bucket()`) y llama a `resolver_mapeo()` + `normalizar_a_silver()`
+— el agente (Claude) siempre arma el mapeo de cero, mismo criterio que ya
+usa el laboratorio (decisión de sesión 2026-08-11, ver `ingesta.py`).
+Etapa B (reglas de negocio/`indicadores`) sigue sin construir — es la
+siguiente pieza de este mismo servicio, no de uno nuevo.
 
 n8n descarga el archivo del Drive Trigger como dato binario en memoria —
 no hay volumen compartido entre contenedores, así que lo manda acá como
@@ -43,6 +48,8 @@ import sys
 import tempfile
 from pathlib import Path
 
+import pandas as pd
+
 # Dos ubicaciones posibles según dónde corra: dentro del contenedor,
 # ingesta.py queda copiado a /app/laboratorio-tenants/ (ver Dockerfile,
 # WORKDIR /app -- mismo directorio que este archivo); en desarrollo local
@@ -55,8 +62,15 @@ for _candidata in (Path(__file__).parent / "laboratorio-tenants", Path(__file__)
 import ingesta  # noqa: E402 (después de sys.path.insert a propósito)
 
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from pydantic import BaseModel
 
 app = FastAPI(title="NymoFlow — Servicio de normalización")
+
+
+class ArchivoParaNormalizar(BaseModel):
+    tenant_slug: str
+    tenant_id: str
+    archivo_url: str  # la clave del bucket que ya devolvió /aterrizar
 
 
 @app.get("/health")
@@ -109,3 +123,48 @@ async def aterrizar(
             conn_bronze.close()
             if conn_silver is not None:
                 conn_silver.close()
+
+
+@app.post("/normalizar")
+def normalizar(payload: ArchivoParaNormalizar):
+    """Etapa A (`docs/19` sección 3): normaliza un archivo tabular ya
+    aterrizado en Bronze a `entities`/`events` en Silver. Nunca toca
+    `raw_ingestions` (Bronze) -- eso ya lo hizo `/aterrizar`, con su
+    propia conexión (docs/19 sección 1.1). Solo archivos tabulares --
+    los no tabulares (PDF) ya se normalizan en la misma llamada de
+    `/aterrizar` (`procesar_factura_compra()`), nunca llegan acá."""
+    nombre_archivo = Path(payload.archivo_url).name
+
+    try:
+        conn_silver = ingesta.conectar_tenant("nymoflow_silver", payload.tenant_slug)
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error))
+
+    conn_core = None
+    with tempfile.TemporaryDirectory() as tmp:
+        ruta = Path(tmp) / nombre_archivo
+        try:
+            ingesta._descargar_de_bucket(payload.archivo_url, ruta)
+
+            if ruta.suffix.lower() not in ingesta.TIPOS_TABULARES:
+                raise HTTPException(status_code=400, detail=f"'{nombre_archivo}' no es tabular -- /normalizar solo maneja .xlsx/.csv, ver docstring del módulo")
+
+            conn_core = ingesta.conectar_tenant("nymoflow_core", payload.tenant_slug)
+            df = pd.read_excel(ruta) if ruta.suffix == ".xlsx" else pd.read_csv(ruta)
+            mapeo, origen, _comparacion = ingesta.resolver_mapeo(payload.tenant_slug, nombre_archivo, ruta)
+            resultado = ingesta.normalizar_a_silver(
+                conn_silver, conn_core, payload.tenant_id, df, mapeo, desde_fecha=None, origen_mapeo=origen,
+            )
+        except HTTPException:
+            raise
+        except Exception as error:
+            # nunca fallar en silencio -- el archivo ya está a salvo en
+            # Bronze (aterrizado antes, en la llamada a /aterrizar), esto
+            # solo reporta que la normalización a Silver no se pudo
+            raise HTTPException(status_code=500, detail=f"error normalizando a Silver: {error}")
+        finally:
+            conn_silver.close()
+            if conn_core is not None:
+                conn_core.close()
+
+    return {"status": "ok", "tenant_slug": payload.tenant_slug, "archivo": nombre_archivo, "origen_mapeo": origen, **resultado}

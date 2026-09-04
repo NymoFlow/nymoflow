@@ -8,16 +8,20 @@
 
 ## Paso 1 — Crear las tablas que faltan: `tenant_data_dictionary` e `indicadores`
 
+**Corrección aplicada 2026-09-04, mismos 2 bugs que ya se habían encontrado con la migración 006 (`docs/18` paso 3)**: `-f /opt/flow/...` falla siempre (esa ruta no está montada dentro del contenedor), y correr el archivo completo contra una sola base no falla en la sección ajena — la crea igual, en la base equivocada, sin ningún error visible. Hay que extraer cada sección y correr solo esa contra su base:
+
 ```bash
-scp -i ~/.ssh/nymoflow_server migraciones/007_diccionario_e_indicadores.sql root@161.97.123.182:/opt/flow/
-ssh -i ~/.ssh/nymoflow_server root@161.97.123.182
-docker exec -i flow-postgres-1 psql -U n8n_flow -d nymoflow_core   -f /opt/flow/007_diccionario_e_indicadores.sql
-docker exec -i flow-postgres-1 psql -U n8n_flow -d nymoflow_silver -f /opt/flow/007_diccionario_e_indicadores.sql
+awk '/^-- ========== nymoflow_core/{f=1;next}/^-- ========== nymoflow_silver/{f=0}f'          migraciones/007_diccionario_e_indicadores.sql | sed '/^-- (conectar con/d' > /tmp/007_core.sql
+awk '/^-- ========== nymoflow_silver/{f=1;next}/^-- ========== Nota para el segundo cliente/{f=0}f' migraciones/007_diccionario_e_indicadores.sql | sed '/^-- (conectar con/d' > /tmp/007_silver.sql
+
+scp -i ~/.ssh/nymoflow_server /tmp/007_core.sql /tmp/007_silver.sql root@161.97.123.182:/opt/flow/
+ssh -i ~/.ssh/nymoflow_server root@161.97.123.182 "docker exec -i flow-postgres-1 psql -U n8n_flow -d nymoflow_core   < /opt/flow/007_core.sql"
+ssh -i ~/.ssh/nymoflow_server root@161.97.123.182 "docker exec -i flow-postgres-1 psql -U n8n_flow -d nymoflow_silver < /opt/flow/007_silver.sql"
 ```
 
-El archivo trae las 2 secciones juntas, separadas por `-- ==========` — cada corrida contra una base solo ejecuta la sección que le corresponde (revisar el output de cada una, no asumir que las 2 salieron limpias).
+**Verificar**: `\d tienda_prueba.tenant_data_dictionary` en `nymoflow_core` y `\d tienda_prueba.indicadores` en `nymoflow_silver` deben mostrar las tablas nuevas, vacías. **Ya aplicado y verificado contra el servidor real, 2026-09-04** — ambas tablas existen, vacías.
 
-**Verificar**: `\d tienda_prueba.tenant_data_dictionary` en `nymoflow_core` y `\d tienda_prueba.indicadores` en `nymoflow_silver` deben mostrar las tablas nuevas, vacías.
+**Corrección 2026-09-04, encontrada probando el paso 2 contra `tenant_003` real**: `tenant_data_dictionary` (no `indicadores`) también hace falta para los 4 tenants dummy — `normalizar_a_silver()` la requiere sin condición, no es opcional como se había asumido. Ya creada para los 4 (`tenant_002` a `tenant_005`, solo la sección `tenant_data_dictionary` de la migración 007, no `indicadores`).
 
 ---
 

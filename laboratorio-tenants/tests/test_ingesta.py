@@ -1,7 +1,11 @@
 """Pruebas de la parte pura de ingesta.py (normalización y validación de
-mapeos) — sin base de datos ni API de Claude. La parte que sí necesita
-Postgres/Anthropic (cargar_archivo, proponer_mapeo) no se pudo probar en
-esta sesión por falta de acceso — ver docs/13-plan-de-trabajo-mvp.md Fase 2.
+mapeos) — sin base de datos ni API de Claude real. `proponer_mapeo()`
+(2026-09-04) sí tiene prueba, con el cliente de Anthropic mockeado —
+cubre el armado del schema/la conversión de la respuesta, no la calidad
+del mapeo que proponga Claude de verdad (eso solo se valida con la API
+real, como ya pasó en sesión el 2026-09-04 y encontró un bug real de
+schema). `cargar_archivo` (conexión real a Postgres) sigue sin probar acá
+— ver docs/13-plan-de-trabajo-mvp.md Fase 2.
 
 Correr con: pytest laboratorio-tenants/tests/test_ingesta.py -v
 """
@@ -9,6 +13,7 @@ Correr con: pytest laboratorio-tenants/tests/test_ingesta.py -v
 import hashlib
 import json
 import sys
+import types
 from datetime import date
 from pathlib import Path
 
@@ -83,6 +88,58 @@ def test_validar_mapeo_rechaza_tipo_invalido():
     mapeo = {"tipo": "otra_cosa", "columnas": {}}
     with pytest.raises(ingesta.MapeoInvalido):
         ingesta.validar_mapeo_estructura(mapeo, [])
+
+
+# ---------------------------------------------------------------------------
+# proponer_mapeo -- Anthropic no soporta un objeto de claves libres en
+# salida estructurada (bug real encontrado 2026-09-04, primera vez que
+# esta función corrió contra la API real -- ver ingesta.py para el detalle
+# completo). "columnas" se pide como lista de pares y se convierte a dict
+# después -- esto prueba esa conversión, con el cliente de Anthropic
+# mockeado (se importa de forma perezosa dentro de la función, así que
+# alcanza con reemplazarlo en sys.modules antes de llamar).
+# ---------------------------------------------------------------------------
+
+class _BloqueTextoFalso:
+    def __init__(self, text):
+        self.type = "text"
+        self.text = text
+
+
+class _RespuestaClaudeFalsa:
+    def __init__(self, contenido: dict):
+        self.content = [_BloqueTextoFalso(json.dumps(contenido))]
+        self.usage = None
+
+
+def test_proponer_mapeo_convierte_columnas_de_lista_a_diccionario(monkeypatch):
+    respuesta_cruda = {
+        "tipo": "entidad", "entity_type": "producto", "event_type": None,
+        "id_columna": "SKU", "entidad_columna": None,
+        "columnas": [
+            {"campo_canonico": "name", "columna_origen": "Nombre"},
+            {"campo_canonico": "attributes.precio_unitario", "columna_origen": "Precio"},
+        ],
+        "formato_fecha": None, "metadata_columnas": [],
+        "confianza": "alta", "notas": "",
+    }
+
+    class _MensajesFalsos:
+        def create(self, **kwargs):
+            return _RespuestaClaudeFalsa(respuesta_cruda)
+
+    class _AnthropicFalso:
+        def __init__(self):
+            self.messages = _MensajesFalsos()
+
+    monkeypatch.setitem(sys.modules, "anthropic", types.SimpleNamespace(Anthropic=_AnthropicFalso))
+
+    mapeo = ingesta.proponer_mapeo("productos.xlsx", ["SKU", "Nombre", "Precio"], [{"SKU": "P1", "Nombre": "Café", "Precio": 3000}])
+
+    # la forma final tiene que ser un dict normal -- exactamente lo mismo
+    # que ya espera validar_mapeo_estructura/normalizar_entidades/MAPEOS_REFERENCIA,
+    # aunque la API la haya devuelto como lista de pares
+    assert mapeo["columnas"] == {"name": "Nombre", "attributes.precio_unitario": "Precio"}
 
 
 # ---------------------------------------------------------------------------
@@ -216,11 +273,17 @@ def test_aterrizar_en_bronze_solo_usa_su_conexion(tmp_path, monkeypatch):
 # ---------------------------------------------------------------------------
 
 class _ClienteBucketFalso:
-    def __init__(self):
+    def __init__(self, contenido_para_descargar: bytes = b""):
         self.subidas: list[tuple[str, str, str]] = []  # (ruta, bucket, clave)
+        self.descargas: list[tuple[str, str]] = []  # (bucket, clave)
+        self._contenido_para_descargar = contenido_para_descargar
 
     def upload_file(self, ruta, bucket, clave):
         self.subidas.append((ruta, bucket, clave))
+
+    def download_file(self, bucket, clave, destino):
+        self.descargas.append((bucket, clave))
+        Path(destino).write_bytes(self._contenido_para_descargar)
 
 
 def test_copiar_a_bucket_arma_la_clave_esperada_y_sube_el_archivo(tmp_path, monkeypatch):
@@ -253,6 +316,17 @@ def test_aterrizar_en_bronze_sube_al_bucket_antes_de_insertar(tmp_path, monkeypa
     _, _bucket, clave_subida = cliente_bucket.subidas[0]
     inserts = [v for q, v in conn_bronze.consultas if q == "INSERT"]
     assert all(valores[3] == clave_subida for valores in inserts)  # archivo_url es la posición 4 del INSERT (tenant_id, source, raw_payload, archivo_url, ...)
+
+
+def test_descargar_de_bucket_pide_la_clave_correcta_y_escribe_el_contenido(tmp_path, monkeypatch):
+    monkeypatch.setenv("BUCKET_NAME", "nymoflow-raw")
+    cliente = _ClienteBucketFalso(contenido_para_descargar=b"contenido real del archivo")
+    destino = tmp_path / "descargado.xlsx"
+
+    ingesta._descargar_de_bucket("tenant_002/ventas/2026-08/ventas.xlsx", destino, cliente)
+
+    assert cliente.descargas == [("nymoflow-raw", "tenant_002/ventas/2026-08/ventas.xlsx")]
+    assert destino.read_bytes() == b"contenido real del archivo"
 
 
 def test_conectar_tenant_rechaza_slug_invalido_antes_de_intentar_conectar():

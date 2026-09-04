@@ -12,10 +12,26 @@
 --    tenant (promedios, totales, top-N), una sola tabla genérica en vez
 --    de una tabla nueva por cada indicador que se agregue.
 --
--- Aplicar por cada esquema de cliente ya aprovisionado (hoy: tienda_prueba;
--- tenant_002 a tenant_005 no la necesitan todavía porque son solo de
--- prueba de ingesta, sin reglas de negocio definidas). Repetir esta
--- migración por cada cliente nuevo, mismo criterio que migración 006.
+-- Aplicar por cada esquema de cliente ya aprovisionado. `indicadores`
+-- (Etapa B, reglas de negocio) sí es opcional -- solo hace falta cuando
+-- el cliente tiene al menos una regla pedida. `tenant_data_dictionary`
+-- **no** es opcional para ningún cliente que vaya a normalizar archivos
+-- tabulares -- corrección 2026-09-04: se había asumido que los 4 tenants
+-- dummy "no la necesitan todavía" (solo prueba de ingesta), pero
+-- `normalizar_a_silver()` la requiere sin condición para cualquier
+-- archivo tipo entidad -- encontrado probando `/normalizar` en vivo
+-- contra `tenant_003` real (`docs/23` tarea B10), ya aplicada a los 4.
+-- Repetir esta migración por cada cliente nuevo, mismo criterio que
+-- migración 006 -- la sección de `tenant_data_dictionary` siempre, la de
+-- `indicadores` solo si aplica.
+--
+-- ADVERTENCIA (mismo bug que ya se encontró en 006, ver su propio
+-- encabezado): este archivo NO tiene \connect/\c entre secciones.
+-- Correrlo completo contra una sola base (ej. psql -d nymoflow_core <
+-- este_archivo) NO falla en la sección de Silver -- la crea igual,
+-- silenciosamente, en la base equivocada. Extraer cada sección y correr
+-- SOLO esa contra su base -- docs/20 trae el comando (awk) que hace esa
+-- extracción, aplicado ya contra el servidor real el 2026-09-04.
 
 -- ========== nymoflow_core (esquema tienda_prueba) ==========
 -- (conectar con: psql -U n8n_flow -d nymoflow_core)
