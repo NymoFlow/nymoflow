@@ -19,6 +19,18 @@
 
 -- ========== nymoflow_core (esquema tienda_prueba) ==========
 -- (conectar con: psql -U n8n_flow -d nymoflow_core)
+--
+-- Guardia real: sin esto, correr el archivo completo contra la base
+-- equivocada no falla solo -- esta sección no referencia nada externo,
+-- así que se crearía igual del lado equivocado (mismo defecto encontrado
+-- en la auditoría de migraciones/008, corregido acá también).
+
+DO $$
+BEGIN
+  IF current_database() != 'nymoflow_core' THEN
+    RAISE EXCEPTION 'Esta sección es solo para nymoflow_core -- conectado a %', current_database();
+  END IF;
+END $$;
 
 CREATE TABLE tienda_prueba.tenant_data_dictionary (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -33,17 +45,33 @@ CREATE TABLE tienda_prueba.tenant_data_dictionary (
 -- ========== nymoflow_silver (esquema tienda_prueba) ==========
 -- (conectar con: psql -U n8n_flow -d nymoflow_silver)
 
+DO $$
+BEGIN
+  IF current_database() != 'nymoflow_silver' THEN
+    RAISE EXCEPTION 'Esta sección es solo para nymoflow_silver -- conectado a %', current_database();
+  END IF;
+END $$;
+
 CREATE TABLE tienda_prueba.indicadores (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   tenant_id UUID NOT NULL,
   indicador_key TEXT NOT NULL,
   periodo_inicio DATE,
   periodo_fin DATE,
-  entity_id UUID REFERENCES tienda_prueba.entities(id),
+  entity_id UUID REFERENCES tienda_prueba.entities(id),  -- NULL cuando el indicador es del negocio completo
   valor NUMERIC,
   detalle JSONB,
-  calculado_at TIMESTAMPTZ DEFAULT now(),
-  UNIQUE (tenant_id, indicador_key, periodo_inicio, periodo_fin, entity_id)
+  calculado_at TIMESTAMPTZ DEFAULT now()
+);
+
+-- UNIQUE normal sobre entity_id NO deduplica (NULL nunca es igual a otro
+-- NULL para un índice único en Postgres) -- mismo bug encontrado en
+-- auditoría 2026-08-25 sobre nymoflow_gold.resultados (migraciones/008),
+-- corregido acá con el mismo patrón: COALESCE a un UUID fijo para que
+-- los indicadores "sin entidad" sí choquen entre sí.
+CREATE UNIQUE INDEX idx_indicadores_unico ON tienda_prueba.indicadores (
+  tenant_id, indicador_key, periodo_inicio, periodo_fin,
+  COALESCE(entity_id, '00000000-0000-0000-0000-000000000000'::uuid)
 );
 
 -- ========== Nota para el segundo cliente en adelante ==========

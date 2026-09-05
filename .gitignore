@@ -3,3 +3,10 @@
 *.env
 .env
 logs/
+
+# Datasets fuente descargados de internet (UCI, Northwind, Hotel Booking)
+# — los scripts adaptadores (.py) y el plan (.md) sí van al repo; los raw
+# de datos no, son grandes y se pueden re-bajar con los mismos scripts
+laboratorio-tenants/datos_fuente/*.csv
+laboratorio-tenants/datos_fuente/*.xlsx
+laboratorio-tenants/datos_fuente/northwind/

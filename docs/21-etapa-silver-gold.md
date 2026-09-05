@@ -1,48 +1,51 @@
-# Etapa: Silver → Gold y el perfil del cliente
+# Etapa 3: Silver → Gold — capacidades y el perfil del cliente
 
 > Documento interno. No usar este lenguaje frente al cliente — ver `reglas-de-escritura.md`.
 >
-> **Siguiente etapa, no la actual** — depende de que `docs/19-etapa-bronze-silver.md` esté cerrada primero (un dato tiene que poder llegar a Silver antes de que tenga sentido construir lo de acá). Este documento queda bocetado con el mismo nivel de detalle para no perder el diseño, pero no se empieza a construir hasta cerrar Bronze→Silver.
+> Alcance: cómo se llega a saber quién es un cliente, cómo se crean las capacidades (manuales y asistidas por IA), cómo su ejecución llena Gold con procedencia clara, y cómo se mantiene Gold sano con el tiempo. **Depende de que `docs/19`/`20` (Bronze→Silver) estén aplicados** — un dato tiene que poder llegar limpio a Silver antes de que tenga sentido calcular nada de acá. Lo que pasa después con esos datos (el agente que responde al cliente por WhatsApp, cómo clasifica una pregunta) es `docs/11`-`13` y la Etapa 4, no este documento.
 
-## 1. Silver se ramifica en dos, no una
+## Objetivo
+
+Convertir los datos ya limpios de Silver en respuestas de negocio concretas — Gold — y en el conocimiento de quién es cada cliente y qué quiere, que es lo que hace que esas respuestas tengan sentido para ese negocio en particular.
+
+## 1. El orden importa: primero se sabe quién es el cliente, después se crean capacidades
+
+No son dos ramas paralelas que arrancan del mismo lugar — hay una dependencia real:
 
 ```
-Silver → ┬→ Gold                                   (números — responde preguntas de negocio)
-         └→ core.<cliente>.perfil_observaciones    (patrones — entiende al cliente)
+Onboarding del cliente (manual, sección 2) ──┐
+                                              ▼
+                          Perfil del cliente (nymoflow_core.<cliente>.perfil_observaciones)
+                          identidad + objetivos (desde onboarding) + patrones (desde Silver, diario) ◄── Silver (normalizado)
+   │
+   │  informa
+   ▼
+Capacidades (nymoflow_core.<cliente>.capacidades) — ya construido, docs/11
+   plan propio por capacidad, origen manual o asistido por IA
+   │
+   │  se ejecuta (motor_ejecucion.py)
+   ▼
+Gold (nymoflow_gold.<cliente>.resultados)
+   el número/resultado + de qué capacidad salió, con qué parámetros, cuándo
 ```
 
-Las dos ramas arrancan del mismo lugar (Silver, ya normalizado) pero tienen destino y propósito distintos: Gold responde "¿debería comprar más?" directo al cliente; el perfil responde "¿qué tipo de negocio es este, qué le serviría?" puertas adentro, y alimenta la propuesta proactiva de capacidades.
+Por qué el orden importa: no se puede proponer de forma sensata "esta capacidad le sirve a este cliente" sin saber antes qué tipo de negocio es. Un hotel necesita ocupación diaria; una tienda de barrio necesita rotación de inventario — la misma pregunta genérica ("dame un resumen") no arma la misma capacidad para los dos. Por eso el perfil no es opcional ni paralelo: es el primer paso real de esta etapa.
 
-## 2. Herramienta, dónde, quién, cuándo
+## 2. El perfil del cliente — se amplía, no se duplica
 
-| Pieza | Herramienta | Dónde corre | Quién lo dispara | Cuándo |
-|---|---|---|---|---|
-| Disparador Silver→Gold | Endpoint nuevo `POST /recalcular` **dentro de** `servicio-razonamiento` (reutiliza `motor_ejecucion.py`, no se reescribe) | Contenedor `flow-razonamiento-1`, ya existe | El servicio de normalización (`docs/19`), apenas termina de escribir en Silver | Inmediato, por evento — nunca cron |
-| Agente que escribe `perfil_observaciones` | Endpoint nuevo `POST /perfil/analizar` en `servicio-razonamiento` (reutiliza la conexión a Claude que ya está ahí) | Mismo contenedor | n8n, "Schedule Trigger" | Una vez al día, por cliente |
-| Propuesta proactiva de capacidades | Mismo endpoint de arriba, encadenado — usa `generar_propuesta_capacidad` (ya existe) con el perfil confirmado como contexto | Mismo contenedor | El propio endpoint de perfil, si hay observaciones confirmadas nuevas | Justo después de actualizar el perfil, mismo disparo diario |
+`perfil_observaciones` ya estaba bocetado (versión anterior de este documento), pero solo para *patrones inferidos de los datos* ("vende más los fines de semana"). Lo que hace falta ahora es más amplio: identidad del negocio y sus objetivos declarados — y eso llega **primero**, no como resultado de analizar Silver con el tiempo.
 
-**Por qué dentro de `servicio-razonamiento` y no en `servicio-normalizacion`**: ya tiene `motor_ejecucion.py` y la conexión a Claude con contexto de negocio — no se duplica eso en el servicio nuevo de `docs/19`.
-
-## 3. Silver → Gold — el mecanismo ya es "capacidad" (`docs/11`-`docs/13`)
-
-No es un concepto nuevo — es exactamente lo que ya está construido y probado (45 pruebas, `BITACORA.md`):
-
-- `capacidades.plan_ejecucion` — la fórmula/receta, interpretada por `motor_ejecucion.py`.
-- `capacidades.parametros_schema` — dónde van los parámetros (rango de fechas, período) para que la misma capacidad sirva distintas preguntas sin quemar valores fijos. **Diseñado pero no validado de verdad en código todavía** (`docs/16` hallazgo B.6) — sigue pendiente, no bloqueante.
-- Dos orígenes: **manual** (un desarrollador la carga directo) y **propuesta por agente** — reactiva (ya existe, `generar_propuesta_capacidad` cuando el cliente pregunta algo nuevo) o proactiva (nueva, tabla de la sección 2).
-
-**Dónde vive**: `nymoflow_core.compartido`, junto a `catalogo_formulas` — se comparte entre todos los tenants del mismo rubro, mismo criterio que el catálogo de fórmulas (`docs/17` sección 4).
-
-**Orquestación**: `POST /recalcular` recibe `{tenant_id, entity_id, event_type}`, busca qué capacidades activas de ese rubro dependen de ese tipo de dato, las recalcula con `motor_ejecucion.py`, y escribe el resultado en `nymoflow_gold.<cliente>`. Nunca recalcula todo el negocio del cliente por un dato suelto — solo lo que depende de lo que cambió.
-
-## 4. El proceso hermano: entender al cliente (`perfil_observaciones`)
-
-Información por cliente, nunca compartida entre tenants — a diferencia de `capacidades`/`catalogo_formulas`. Vive en `nymoflow_core.<cliente>`, vecino de `source_mappings`.
+**No se crea una tabla nueva** — la tabla ya tiene la forma correcta (`observacion JSONB`, con revisión y sin sobreescribir), solo se documenta un vocabulario más amplio para el campo `tipo` dentro del JSONB:
 
 ```sql
+-- Sin cambios de schema respecto al boceto anterior — mismo CREATE TABLE.
+-- Lo que cambia es qué valores puede tener observacion->>'tipo':
+--   'identidad_negocio'  -- ej. {"tipo":"identidad_negocio","ciudad":"Medellín","vertical":"retail","empleados_aprox":5,"que_vende":"abarrotes"}
+--   'objetivo_negocio'   -- ej. {"tipo":"objetivo_negocio","plazo":"corto","detalle":"reducir quiebres de inventario"}
+--   'patron_observado'   -- el uso original, ej. {"tipo":"patron_observado","detalle":"vende más los fines de semana"}
 CREATE TABLE perfil_observaciones (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-  observacion JSONB NOT NULL,        -- ej. {"tipo":"patron_ventas","detalle":"vende más los fines de semana"}
+  observacion JSONB NOT NULL,
   origen TEXT NOT NULL,              -- 'agente' | 'manual'
   confianza NUMERIC,
   status TEXT NOT NULL DEFAULT 'propuesta',  -- 'propuesta' | 'confirmada' | 'descartada'
@@ -50,35 +53,136 @@ CREATE TABLE perfil_observaciones (
 );
 ```
 
-**Cómo se llena**: `POST /perfil/analizar`, disparado una vez al día por tenant vía n8n. Junta un resumen de entidades/eventos recientes de Silver + lo que ya está `confirmada` en `perfil_observaciones`, se lo manda a Claude, guarda la respuesta como fila nueva con `status='propuesta'`. No necesita ser instantáneo como Gold — una vez al día alcanza y es mucho más barato que por evento.
+**Cómo se llena cada tipo**:
+- `identidad_negocio` / `objetivo_negocio` — al arrancar con un cliente (onboarding), no esperan al análisis diario. Versión simple para empezar: quien hace el onboarding (Sergio/Daniel) los registra a mano, a partir de lo que el cliente ya contó — `origen='manual'`, `status='confirmada'` directo, no necesita revisión porque ya lo dijo el cliente. **Asistencia de IA, opcional y no bloqueante**: un agente puede proponer objetivos/indicadores típicos del rubro a partir de la identidad ya registrada (ej. "para un hotel, esto suele importar: ocupación diaria, tarifa promedio") — queda como `origen='agente'`, `status='propuesta'`, alguien lo confirma o descarta igual que cualquier propuesta de este sistema. **Investigación en internet en vivo (lo que pediste de "que la IA investigue")** queda fuera de esta primera versión — hoy ningún servicio del repo tiene esa capacidad conectada; se agrega cuando haga falta de verdad, no antes (ver "Qué falta").
+- `patron_observado` — sigue igual que el boceto original: `POST /perfil/analizar`, disparado una vez al día por tenant vía n8n, analiza Silver + lo ya `confirmada`.
 
-**Append-only, no un perfil que se sobreescribe**: si el agente actualizara un único registro cada día, un error de un día borra silenciosamente lo que estaba bien el día anterior. Mismo mecanismo ya probado en este sistema para `capacidades_propuestas`/`solicitudes_pendientes` (`docs/16`). "El perfil actual" es, en cualquier momento, la suma de lo que está `confirmada`.
+**Por qué esto no es sobre-ingeniería**: es la misma tabla, la misma mecánica de confirmación, un campo que ya era JSONB libre — no se agrega infraestructura nueva para cubrir el pedido, solo se documenta un uso más amplio del que ya existía.
 
-## 5. Estructura completa de `nymoflow_core`
+## 3. Capacidades — ya construido, no se rediseña
 
-**`compartido`** (entre clientes del mismo rubro):
-- `tenants` — registro de todos los clientes
-- `capacidades` / `catalogo_formulas` — fórmulas por rubro
-- `capacidades_propuestas` — propuestas pendientes de revisión
+No es un concepto nuevo — es exactamente lo que `docs/11`-`13` ya construyeron y probaron (45 pruebas, `BITACORA.md`). La estructura que pediste ya existe, campo por campo:
 
-**`<cliente>`** (uno por cliente, nunca cruzado):
-- `tenant_users`, `tenant_integrations`, `source_mappings`, `tenant_data_dictionary`, `conversations`, `solicitudes_pendientes` (ya existentes, `docs/17`)
-- `perfil_observaciones` — quién es el cliente, alimentado por agente, con revisión (sección 4)
+| Lo pedido | Ya existe como (`docs/11` sección 5) |
+|---|---|
+| nombre | `nombre_tecnico` |
+| resumen (para que el modelo clasifique rápido) | `descripcion_para_clasificar` |
+| descripción (completa, legible) | `descripcion_canonica` |
+| receta / código que la ejecuta | `plan_ejecucion` JSONB — interpretado por `motor_ejecucion.py`, la IA nunca escribe SQL directo |
+| parámetros y sus tipos | `parametros_schema` |
+| keywords | `ejemplos_solicitudes TEXT[]` (columna ya existe; ningún código la llena todavía — hueco de wiring, no de diseño, ver `docs/11` sección 4) |
+| se prueba antes de darla por buena | `status='en_observacion'` (recién creada) → `'activa'` (madura) — ya existe en `docs/11`, es justo el "se va a tener que probar" que pediste |
+| separada por cliente | `tenant_id NOT NULL`, siempre — **nunca compartida entre tenants del mismo rubro** |
 
-## 6. Manejo de errores, monitoreo y seguridad
+**Corrección respecto a la versión anterior de este documento**: acá decía que `capacidades` vivía en `nymoflow_core.compartido`, compartida entre tenants del mismo rubro. Eso contradice tanto la arquitectura ya dictada como la propia tabla de `docs/11` (`tenant_id NOT NULL REFERENCES tenants(id)`, con el comentario explícito "nunca compartida entre tenants"). Era un boceto viejo que quedó desalineado — corregido: **`capacidades` vive en `nymoflow_core.<cliente>`**, como el resto de las tablas por cliente (`source_mappings`, `tenant_data_dictionary`, `perfil_observaciones`). Lo único que sí se comparte entre tenants del mismo rubro es `catalogo_formulas` (si se retoma esa idea más adelante) — nunca `capacidades`.
+
+**Dos orígenes, sin cambios respecto a `docs/11`**:
+- **Manual** — un desarrollador la carga directo (`origen='humano'`).
+- **Asistida por IA** — reactiva (el cliente pregunta algo nuevo, `generar_propuesta_capacidad`, ya existe — Etapa 4) o proactiva (nueva acá: el agente de perfil, con las observaciones confirmadas de la sección 2 como contexto, sugiere una capacidad antes de que el cliente la pida).
+
+## 4. Ejecución — cómo se llena Gold, con procedencia
+
+`motor_ejecucion.py` ya calcula siempre desde el dato más fino que existe en Silver (`events`, con fecha real) usando `GROUP BY`/`date_trunc` — nunca guarda una copia "por día" y otra "por mes" por separado (revisado en el código real: `_paso_serie_temporal` recibe la granularidad como parámetro, no como tabla distinta). **Esto ya resuelve la preocupación de no duplicar datos por cada nivel de agrupación** — pedir otro período es cambiar un parámetro de la misma consulta, no mantener una tabla nueva.
+
+Lo que sí es nuevo: Gold pasa de "se calcula al vuelo cada vez que el cliente pregunta" a también **guardar el resultado con quién/cómo/cuándo lo generó**, para que el agente que responde (Etapa 4) sepa con qué está interactuando antes de usarlo.
+
+**Tabla única, genérica — igual que `indicadores` en Silver (`docs/19` sección 4), mismo criterio: una tabla por cliente, no una tabla nueva por cada capacidad que se cree.**
+
+```sql
+CREATE TABLE <esquema_cliente>.resultados (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  tenant_id UUID NOT NULL,
+  capacidad_id UUID NOT NULL,          -- de nymoflow_core -- sin FK real, bases distintas, igual que ya pasa con tenant_id (docs/18 paso 2)
+  parametros_usados JSONB,             -- con qué parámetros se calculó esta fila (periodo, entidad, dimensión...)
+  entity_id UUID,                      -- si el resultado es por entidad puntual (ej. este producto); NULL si es del negocio completo
+  resultado JSONB NOT NULL,            -- el valor calculado -- un número, una serie, un ranking, lo que la capacidad devuelva
+  generado_por TEXT NOT NULL,          -- 'evento_silver' | 'schedule' | 'bajo_demanda'
+  generado_at TIMESTAMPTZ DEFAULT now(),
+  ultima_consulta_at TIMESTAMPTZ,
+  veces_consultado INT NOT NULL DEFAULT 0
+);
+-- Índice único por expresión, no UNIQUE simple sobre entity_id -- ver
+-- nota debajo y migraciones/008.
+CREATE UNIQUE INDEX idx_resultados_unico ON <esquema_cliente>.resultados (
+  tenant_id, capacidad_id, parametros_usados,
+  COALESCE(entity_id, '00000000-0000-0000-0000-000000000000'::uuid)
+);
+```
+
+**Por qué el índice es por expresión y no un `UNIQUE` simple**: en Postgres, `NULL` nunca es igual a otro `NULL` para un índice único — con un `UNIQUE` normal sobre `entity_id`, las capacidades sin dimensión de entidad (ej. `reporte_ventas`, que responde por el negocio completo) se duplicarían en cada recálculo en vez de actualizarse, justo la acumulación redundante que se quería evitar (bug real, encontrado en auditoría 2026-08-25 — mismo defecto y mismo arreglo que `indicadores` en `docs/19`).
+
+`generado_por` responde "cómo se creó": `evento_silver` (recalculada porque llegó un dato nuevo), `schedule` (recalculada por horario), `bajo_demanda` (el cliente preguntó algo que no estaba cacheado y se calculó ahí mismo). `capacidad_id` responde "para qué" — es la propia capacidad la que ya declara su objetivo (`descripcion_canonica`). Cuando el agente de Etapa 4 lee una fila de acá, sabe exactamente de dónde salió sin tener que adivinar.
+
+**Quién actualiza `ultima_consulta_at`/`veces_consultado`**: el propio paso de lectura, en Etapa 4 — un `UPDATE` liviano junto al `SELECT`, no una tarea aparte.
+
+## 5. Herramienta, dónde, quién, cuándo
+
+| Pieza | Herramienta | Dónde corre | Quién lo dispara | Cuándo |
+|---|---|---|---|---|
+| Identidad/objetivos del cliente (sección 2) | Registro manual (Sergio/Daniel) + propuesta opcional de IA sobre indicadores típicos del rubro | — / `servicio-razonamiento` | Onboarding | Una vez al iniciar con el cliente, se puede actualizar después |
+| Patrones observados (sección 2) | `POST /perfil/analizar` (ya bocetado) | `servicio-razonamiento` | n8n, Schedule Trigger | Diario, por tenant |
+| Capacidad nueva — proactiva | Encadenado al endpoint de arriba, usa `generar_propuesta_capacidad` (ya existe) con el perfil confirmado como contexto | `servicio-razonamiento` | El propio endpoint de perfil, si hay observaciones nuevas | Justo después de actualizar el perfil, mismo disparo diario |
+| Capacidad nueva — reactiva | `generar_propuesta_capacidad` (ya existe) | `servicio-razonamiento` | Cliente pregunta algo nuevo | Por evento — Etapa 4, no acá |
+| Ejecución / mantenimiento de Gold | `POST /recalcular` (ya bocetado), reutiliza `motor_ejecucion.py` | `servicio-razonamiento` | El servicio de normalización (`docs/19`/`20`), apenas termina de escribir en Silver | Inmediato, por evento — nunca cron |
+| Log de ejecución (sección 6) | Se escribe desde el mismo `motor_ejecucion.py`, cada corrida | `servicio-razonamiento` | Cada ejecución, cualquier origen | Por evento |
+| Monitoreo de consumo y poda de Gold (sección 6) | Workflow n8n nuevo | n8n + `servicio-razonamiento` | n8n, Schedule Trigger | Semanal (cadencia a ajustar con datos reales) |
+
+**Por qué dentro de `servicio-razonamiento` y no en `servicio-normalizacion`**: ya tiene `motor_ejecucion.py` y la conexión a Claude con contexto de negocio — no se duplica eso en el servicio de `docs/19`.
+
+## 6. Log de ejecución y poda de Gold — las dos cosas nuevas de monitoreo que pediste
+
+**Log de ejecución** — nueva tabla, `nymoflow_core.<cliente>.capacidad_ejecuciones`:
+
+```sql
+CREATE TABLE capacidad_ejecuciones (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  tenant_id UUID NOT NULL,
+  capacidad_id UUID NOT NULL,
+  disparado_por TEXT NOT NULL,   -- 'evento_silver' | 'schedule' | 'cliente'
+  parametros JSONB,
+  duracion_ms INT,
+  filas_resultado INT,
+  error TEXT,                     -- NULL si salió bien
+  created_at TIMESTAMPTZ DEFAULT now()
+);
+```
+
+Cada corrida de `motor_ejecucion.py` (venga de `/recalcular`, de un schedule, o de una pregunta directa del cliente) escribe una fila acá — qué capacidad, por qué se disparó, cuánto tardó, si falló y por qué. Responde exactamente lo que pediste: "qué capacidades ejecutó, cuándo".
+
+**Poda de Gold** — un workflow n8n, semanal: busca en `resultados` (sección 4) las filas con `ultima_consulta_at` más viejo que un umbral (a definir con datos reales de uso, no un número inventado ahora) **y** cuya capacidad no esté en modo de recálculo continuo (`generado_por` mayormente `evento_silver`/`schedule` es señal de que sigue siendo relevante, no se borra aunque nadie la haya *leído* — se borra solo la que nadie pide y tampoco se mantiene sola). Las borra. No es más complejo que eso — no hace falta un sistema de retención sofisticado para el tamaño actual del piloto.
+
+## 7. Manejo de errores, monitoreo y seguridad
 
 | Dónde puede fallar | Qué pasa |
 |---|---|
-| Silver→Gold (`/recalcular`, fire-and-forget) | `nymoflow_gold.<cliente>` guarda `actualizado_at` en cada fila; un chequeo diario (n8n) compara contra la última escritura en Silver — si Gold quedó más viejo de lo esperado, se detecta sin depender de que alguien pregunte primero |
+| Silver→Gold (`/recalcular`, fire-and-forget) | Queda registrado en `capacidad_ejecuciones` con el `error`; un chequeo diario (n8n) compara `generado_at` contra la última escritura en Silver — si Gold quedó más viejo de lo esperado, se detecta sin depender de que alguien pregunte primero |
 | Perfil / propuesta proactiva | Si falla, se reintenta al día siguiente — menor riesgo, no es lo que responde al cliente en el momento |
 
-Monitoreo y seguridad: mismo criterio que `docs/19` secciones 5-6 (historial de n8n + logs por `docker logs`, alerta diaria vía WhatsApp admin, credenciales en `.env`/Vaultwarden) — no se repite el diseño acá, se reutiliza el mismo.
+Seguridad: mismo criterio que `docs/19` secciones 7-8 (historial de n8n + logs por `docker logs`, alerta diaria vía WhatsApp admin, credenciales en `.env`/Vaultwarden) — no se repite el diseño acá, se reutiliza el mismo.
 
-## 7. Qué falta para cerrar esta etapa
+## 8. Estructura completa de `nymoflow_core`, actualizada
 
-- [ ] Migrar `capacidades`/`capacidades_propuestas`/`catalogo_formulas` a `nymoflow_core.compartido`
-- [ ] Endpoint `POST /recalcular` en `servicio-razonamiento` — necesita coordinación con quien trabaje `docs/11`-`13`, toca `motor_ejecucion.py` directo
-- [ ] Endpoint `POST /perfil/analizar` en `servicio-razonamiento`, + tabla `perfil_observaciones` por cliente
-- [ ] Implementar de verdad `parametros_schema` (hoy decorativo, `docs/16` B.6)
-- [ ] Workflow de n8n con "Schedule Trigger" diario que llame a `/perfil/analizar` por cada tenant activo
-- [ ] Columna `actualizado_at` en las tablas de `nymoflow_gold.<cliente>` + chequeo diario de frescura
+**`<cliente>`** (uno por cliente, nunca cruzado — **`capacidades` vive acá, no en `compartido`, ver sección 3**):
+- `tenant_users`, `tenant_integrations`, `source_mappings`, `tenant_data_dictionary`, `conversations`, `solicitudes_pendientes` (`docs/17`/`18`)
+- `perfil_observaciones` — identidad, objetivos y patrones del cliente (sección 2)
+- `capacidades`, `capacidades_propuestas` (`docs/11`, movidas acá desde `compartido`)
+- `capacidad_ejecuciones` — log de ejecución (sección 6)
+
+**`compartido`** (entre todos los tenants, sin datos de negocio de ninguno):
+- `tenants` — registro de todos los clientes
+
+## 9. Qué falta para cerrar esta etapa
+
+- [ ] Aplicar `migraciones/008_capacidades_gold.sql` — crea `capacidades` (con las 5 reales del piloto ya cargadas, mismo `plan_ejecucion` que corre hoy), `capacidades_propuestas`, `perfil_observaciones`, `capacidad_ejecuciones` (`nymoflow_core.tienda_prueba`) y `resultados` (`nymoflow_gold.tienda_prueba`) — ver `docs/22` paso 1
+- [ ] Endpoint `POST /recalcular` en `servicio-razonamiento` — coordinación con quien trabaje `docs/11`-`13`, toca `motor_ejecucion.py` directo; agregar la escritura en `capacidad_ejecuciones` y en `resultados` (con procedencia) como parte de este endpoint
+- [ ] Endpoint `POST /perfil/analizar` en `servicio-razonamiento`
+- [ ] Proceso de onboarding (manual, sección 2) para registrar identidad/objetivos de un cliente nuevo — hoy no existe ni siquiera como formulario informal
+- [ ] Implementar de verdad `parametros_schema` (hoy decorativo, `docs/16` B.6) — bloqueante real para que las capacidades varíen de verdad por parámetro
+- [ ] Workflow de n8n con Schedule Trigger diario para `/perfil/analizar`, y otro semanal para la poda de `resultados` (sección 6)
+- [ ] `ejemplos_solicitudes` — columna ya existe en `capacidades`, ningún código la llena todavía (`docs/11` sección 4)
+
+**Fuera de alcance a propósito, no es un olvido**: investigación en internet en vivo para proponer identidad/objetivos (sección 2) — se agrega cuando haya evidencia de que hace falta, no antes; hoy ningún servicio del repo tiene esa capacidad conectada.
+
+## Siguiente etapa
+
+Etapa 4 (consumo, cara al cliente) — cómo el agente clasifica una pregunta contra las capacidades existentes, decide si ejecutar/reutilizar/crear una nueva, y responde por el canal correspondiente. Ya construido y probado en gran parte (`docs/11`-`13`, `docs/06` sección 9) — no es un documento nuevo, es el mismo servicio de razonamiento que esta etapa ya usa.

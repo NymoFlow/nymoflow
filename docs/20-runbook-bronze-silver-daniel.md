@@ -92,7 +92,7 @@ REGLAS = [
 ]
 ```
 
-Un runner genérico (dentro del servicio) importa el módulo del tenant por `slug`, corre cada regla de `REGLAS`, y hace `INSERT ... ON CONFLICT (tenant_id, indicador_key, periodo_inicio, periodo_fin, entity_id) DO UPDATE` en `indicadores`. Si el módulo no existe para ese `slug` (`ModuleNotFoundError`), no es un error — significa que ese tenant no tiene reglas todavía.
+Un runner genérico (dentro del servicio) importa el módulo del tenant por `slug`, corre cada regla de `REGLAS`, y hace `INSERT ... ON CONFLICT (tenant_id, indicador_key, periodo_inicio, periodo_fin, (COALESCE(entity_id, '00000000-0000-0000-0000-000000000000'::uuid))) DO UPDATE` en `indicadores`. **Ojo**: el `ON CONFLICT` tiene que calzar exacto con el índice único de `migraciones/007` (`idx_indicadores_unico`, con `COALESCE`) — un `ON CONFLICT` sin el `COALESCE` no matchea ese índice (encontrado en auditoría 2026-08-25: sin esto, un indicador sin entidad puntual como "promedio de ventas del mes" se duplicaba en cada corrida en vez de actualizarse). Si el módulo no existe para ese `slug` (`ModuleNotFoundError`), no es un error — significa que ese tenant no tiene reglas todavía.
 
 **Esto es desarrollo de código.**
 

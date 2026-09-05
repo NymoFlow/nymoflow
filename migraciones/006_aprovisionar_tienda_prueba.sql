@@ -29,6 +29,14 @@
 
 -- ========== nymoflow_bronze ==========
 -- (conectar con: psql -U n8n_flow -d nymoflow_bronze)
+-- Guardia real, no solo un comentario -- ver nota de docs/22 sobre el
+-- mismo defecto encontrado en migraciones/007/008 (auditoría 2026-08-25):
+-- estas secciones no fallan solas del lado equivocado.
+DO $$ BEGIN
+  IF current_database() != 'nymoflow_bronze' THEN
+    RAISE EXCEPTION 'Esta sección es solo para nymoflow_bronze -- conectado a %', current_database();
+  END IF;
+END $$;
 
 CREATE SCHEMA IF NOT EXISTS tienda_prueba;
 
@@ -45,6 +53,11 @@ CREATE TABLE tienda_prueba.raw_ingestions (
 
 -- ========== nymoflow_silver ==========
 -- (conectar con: psql -U n8n_flow -d nymoflow_silver)
+DO $$ BEGIN
+  IF current_database() != 'nymoflow_silver' THEN
+    RAISE EXCEPTION 'Esta sección es solo para nymoflow_silver -- conectado a %', current_database();
+  END IF;
+END $$;
 
 CREATE SCHEMA IF NOT EXISTS tienda_prueba;
 
@@ -86,14 +99,23 @@ CREATE INDEX idx_events_entity_date ON tienda_prueba.events(entity_id, event_dat
 
 -- ========== nymoflow_gold ==========
 -- (conectar con: psql -U n8n_flow -d nymoflow_gold)
--- Reservado — sin tablas todavía, se crean cuando se resuelva docs/21
--- (Gold pasa de calculado al vuelo a precalculado, pendiente de coordinar
--- con quien trabaje docs/11-13).
+-- Reservado al momento de escribir esto -- ver docs/21/migraciones/008
+-- para las tablas reales (resultados), ya resueltas.
+DO $$ BEGIN
+  IF current_database() != 'nymoflow_gold' THEN
+    RAISE EXCEPTION 'Esta sección es solo para nymoflow_gold -- conectado a %', current_database();
+  END IF;
+END $$;
 
 CREATE SCHEMA IF NOT EXISTS tienda_prueba;
 
 -- ========== nymoflow_core ==========
 -- (conectar con: psql -U n8n_flow -d nymoflow_core)
+DO $$ BEGIN
+  IF current_database() != 'nymoflow_core' THEN
+    RAISE EXCEPTION 'Esta sección es solo para nymoflow_core -- conectado a %', current_database();
+  END IF;
+END $$;
 
 CREATE SCHEMA IF NOT EXISTS tienda_prueba;
 

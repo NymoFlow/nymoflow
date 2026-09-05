@@ -10,6 +10,13 @@ y `docs/13-plan-de-trabajo-mvp.md` (Fase 5).
 Son **5 tenants en total**: 1 real + 4 dummies. Cada uno tiene su propia
 carpeta acá (`tenant_00X/`).
 
+> **Actualizado 2026-09-04**: los 4 dummies dejaron de tener datos sintéticos
+> con nombres inventados ("Gaseosa", "Jabón"...). Ahora usan **datasets
+> públicos reales**: UCI Online Retail (002), Northwind (003 y 005),
+> Hotel Booking Demand (004). Cada tenant tiene su `BIBLIA.md` con la
+> persona ficticia, las preguntas que hace por WhatsApp y los indicadores
+> que le importan. Ver `docs/24-laboratorio-datos-reales-y-reglas.md`.
+
 ## tenant_001 — Tienda de Prueba (el único que NO es dummy)
 
 El piloto real. Y su respuesta a "¿cómo entrega sus datos?" es distinta de

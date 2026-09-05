@@ -113,12 +113,17 @@ CREATE TABLE <esquema_cliente>.indicadores (
   entity_id UUID REFERENCES <esquema_cliente>.entities(id),
   valor NUMERIC,
   detalle JSONB,
-  calculado_at TIMESTAMPTZ DEFAULT now(),
-  UNIQUE (tenant_id, indicador_key, periodo_inicio, periodo_fin, entity_id)
+  calculado_at TIMESTAMPTZ DEFAULT now()
+);
+-- Índice único por expresión, no UNIQUE simple -- ver migraciones/007
+-- y la nota de la sección 1.1 de docs/21 (mismo defecto, mismo arreglo).
+CREATE UNIQUE INDEX idx_indicadores_unico ON <esquema_cliente>.indicadores (
+  tenant_id, indicador_key, periodo_inicio, periodo_fin,
+  COALESCE(entity_id, '00000000-0000-0000-0000-000000000000'::uuid)
 );
 ```
 
-`entity_id` queda `NULL` cuando el indicador es del negocio completo (ej. "promedio de ventas del mes"); tiene valor cuando es por entidad puntual (ej. "promedio de ventas de este producto"). `detalle JSONB` es para indicadores que no son un solo número (ej. `top_n` devuelve una lista). El `UNIQUE` permite recalcular con `ON CONFLICT ... DO UPDATE` — no se acumulan filas viejas del mismo período, se reemplazan.
+`entity_id` queda `NULL` cuando el indicador es del negocio completo (ej. "promedio de ventas del mes"); tiene valor cuando es por entidad puntual (ej. "promedio de ventas de este producto"). `detalle JSONB` es para indicadores que no son un solo número (ej. `top_n` devuelve una lista). **Por qué el índice único es por expresión y no un `UNIQUE` simple**: en Postgres, `NULL` nunca es igual a otro `NULL` para un índice único — con un `UNIQUE (tenant_id, indicador_key, periodo_inicio, periodo_fin, entity_id)` normal, todo indicador sin entidad puntual (`entity_id IS NULL`) se duplicaría en cada recálculo en vez de actualizarse, exactamente la acumulación redundante que esta tabla existe para evitar (bug real, encontrado en auditoría 2026-08-25). El `COALESCE` a un UUID fijo hace que todas las filas "sin entidad" sí choquen entre sí, permitiendo `ON CONFLICT ... DO UPDATE` de verdad.
 
 **Cuándo se recalcula**: mismo evento que dispara la Etapa A (sección 2) — apenas Silver tiene el dato nuevo, se recalculan las reglas de ese tenant. Es una consulta agregada simple sobre su propio esquema, no algo caro a este volumen de datos. Si más adelante el volumen lo justifica, esto se puede mover a un cálculo diario (mismo mecanismo que `perfil_observaciones` en `docs/21`) — no se construye así ahora porque no hay evidencia todavía de que haga falta.
 
