@@ -2,26 +2,26 @@
 
 > Complementa `docs/21-etapa-silver-gold.md` (ahí está el qué y el por qué). Depende de que `docs/20-runbook-bronze-silver-daniel.md` esté aplicado primero.
 
-**Contexto rápido, por si no lo tienes**: el servidor real hoy tiene 5 capacidades que ya funcionan de verdad contra WhatsApp, pero en el formato viejo (`catalogo_formulas`, en la base única `nymoflow`) — la migración que las iba a modernizar (`migraciones/002_capacidades.sql`) nunca llegó a correr contra el servidor real (`BITACORA.md` Etapa 08). Este runbook no depende de que 002 haya corrido: `migraciones/008` inserta las 5 capacidades directo en la estructura nueva, con el mismo `plan_ejecucion` que ya está probado — no se reinventa la lógica de cálculo, solo cambia dónde vive.
+**Contexto rápido, por si no lo tienes**: el servidor real hoy tiene 5 capacidades que ya funcionan de verdad contra WhatsApp, pero en el formato viejo (`catalogo_formulas`, en la base única `nymoflow`) — la migración que las iba a modernizar (`migraciones/002_capacidades.sql`) nunca llegó a correr contra el servidor real (`BITACORA.md` Etapa 08). Este runbook no depende de que 002 haya corrido: `migraciones/009` inserta las 5 capacidades directo en la estructura nueva, con el mismo `plan_ejecucion` que ya está probado — no se reinventa la lógica de cálculo, solo cambia dónde vive.
 
 ---
 
-## Paso 1 — Aplicar `migraciones/008_capacidades_gold.sql`
+## Paso 1 — Aplicar `migraciones/009_capacidades_gold.sql`
 
 ```bash
-scp -i ~/.ssh/nymoflow_server migraciones/008_capacidades_gold.sql root@161.97.123.182:/opt/flow/
+scp -i ~/.ssh/nymoflow_server migraciones/009_capacidades_gold.sql root@161.97.123.182:/opt/flow/
 ssh -i ~/.ssh/nymoflow_server root@161.97.123.182
 ```
 
 Antes de correrla, reemplazar `<uuid-tienda-de-prueba>` (aparece 5 veces, una por capacidad) por el UUID real guardado en `docs/18` paso 2:
 
 ```bash
-sed -i "s/<uuid-tienda-de-prueba>/$(docker exec flow-postgres-1 psql -U n8n_flow -d nymoflow_core -t -c "SELECT id FROM compartido.tenants WHERE slug='tienda_prueba'" | tr -d ' ')/g" /opt/flow/008_capacidades_gold.sql
+sed -i "s/<uuid-tienda-de-prueba>/$(docker exec flow-postgres-1 psql -U n8n_flow -d nymoflow_core -t -c "SELECT id FROM compartido.tenants WHERE slug='tienda_prueba'" | tr -d ' ')/g" /opt/flow/009_capacidades_gold.sql
 ```
 
 ```bash
-docker exec -i flow-postgres-1 psql -U n8n_flow -d nymoflow_core -f /opt/flow/008_capacidades_gold.sql
-docker exec -i flow-postgres-1 psql -U n8n_flow -d nymoflow_gold  -f /opt/flow/008_capacidades_gold.sql
+docker exec -i flow-postgres-1 psql -U n8n_flow -d nymoflow_core -f /opt/flow/009_capacidades_gold.sql
+docker exec -i flow-postgres-1 psql -U n8n_flow -d nymoflow_gold  -f /opt/flow/009_capacidades_gold.sql
 ```
 
 El archivo trae las 2 secciones juntas, separadas por `-- ==========` — cada corrida solo ejecuta la que le corresponde.
@@ -55,7 +55,7 @@ INSERT INTO tienda_prueba.perfil_observaciones (observacion, origen, status) VAL
 Reutiliza `motor_ejecucion.py` — no se reescribe la lógica de cálculo. Recibe `{tenant_id, entity_id, event_type}` desde `servicio-normalizacion` (`docs/19`/`20`, apenas termina de escribir en Silver), busca qué capacidades activas de ese tenant dependen de ese tipo de dato (comparar contra `datos_requeridos` de cada capacidad), y por cada una:
 
 1. Corre `ejecutar_plan()` (ya existe).
-2. Escribe el resultado en `nymoflow_gold.<cliente>.resultados` — `INSERT ... ON CONFLICT (tenant_id, capacidad_id, parametros_usados, (COALESCE(entity_id, '00000000-0000-0000-0000-000000000000'::uuid))) DO UPDATE`, con `generado_por='evento_silver'`. **Ojo**: el `ON CONFLICT` tiene que calzar exacto con la expresión del índice único de `migraciones/008` (`idx_resultados_unico`, con el mismo `COALESCE`) — un `ON CONFLICT (tenant_id, capacidad_id, parametros_usados, entity_id)` a secas, sin el `COALESCE`, no matchea ese índice y Postgres lo rechaza.
+2. Escribe el resultado en `nymoflow_gold.<cliente>.resultados` — `INSERT ... ON CONFLICT (tenant_id, capacidad_id, parametros_usados, (COALESCE(entity_id, '00000000-0000-0000-0000-000000000000'::uuid))) DO UPDATE`, con `generado_por='evento_silver'`. **Ojo**: el `ON CONFLICT` tiene que calzar exacto con la expresión del índice único de `migraciones/009` (`idx_resultados_unico`, con el mismo `COALESCE`) — un `ON CONFLICT (tenant_id, capacidad_id, parametros_usados, entity_id)` a secas, sin el `COALESCE`, no matchea ese índice y Postgres lo rechaza.
 3. Escribe una fila en `nymoflow_core.<cliente>.capacidad_ejecuciones` — `disparado_por='evento_silver'`, `duracion_ms` medido, `error` si algo falló (y en ese caso el paso 2 no se hace, no se guarda un resultado a medias).
 
 Nunca recalcula todo el negocio del cliente por un dato suelto — solo lo que depende de lo que cambió.

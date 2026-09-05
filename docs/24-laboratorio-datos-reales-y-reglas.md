@@ -109,21 +109,21 @@ Código nuevo en `servicio-normalizacion/reglas_negocio/`:
 
 ## 4. Capacidades semilla (Silver→Gold, nuevo)
 
-**Migración 009_capacidades_tenants_dummy.sql** (untracked hasta que se
-commitee):
+**Migración 010_capacidades_tenants_dummy.sql** (renumerada de 009 el
+2026-09-05 al mergear con Daniel — `008` ya estaba tomado por su
+`008_tenant_users_compartido.sql`):
 - Crea las tablas `capacidades` + ALTERs de `solicitudes_pendientes` y
   `conversations` en cada esquema `tenant_002..005` de `nymoflow_core`
 - Crea `resultados` en cada esquema `tenant_002..005` de `nymoflow_gold`
 - Siembra **UNA sola capacidad activa** por tenant, con `plan_ejecucion`
   mínimo (operación `agregar` sobre `events`, misma estructura que las 5
-  ya validadas de tienda_prueba en migración 008 — riesgo bajo)
+  ya validadas de tienda_prueba en migración 009 — riesgo bajo)
 - El resto de las capacidades se aprenden del uso vía
   `capacidades_propuestas` cuando un cliente pregunta algo nuevo (docs/16
   sección "aprobación admin")
 
-**Migración 008 (tienda_prueba)** ya existe (untracked en git status) —
-la 009 depende de que 008 ya haya corrido para que el patrón esté
-consolidado.
+**Migración 009 (tienda_prueba, antes 008)** ya existe — la 010 depende
+de que 009 ya haya corrido para que el patrón esté consolidado.
 
 ## 5. Qué debe correr Daniel en el servidor (orden explícito)
 
@@ -162,13 +162,13 @@ si no ha pasado y quieres forzar, Sergio puede correrla a mano.
    "encadenar")
 
 **Con Fase B validada, arrancar Fase C**:
-8. Aplicar `migraciones/008_capacidades_gold.sql` — la sección
+8. Aplicar `migraciones/009_capacidades_gold.sql` — la sección
    `nymoflow_core` contra esa base y la sección `nymoflow_gold` contra
    esa base. **Reemplazar `<uuid-tienda-de-prueba>` con
    `4ef67a3b-431b-4037-bd90-f610e2cb1117`** antes de correr (o cambiarlo
    a `INSERT ... SELECT id FROM compartido.tenants WHERE slug='tienda_prueba'`
-   — igual patrón que 009).
-9. Aplicar `migraciones/009_capacidades_tenants_dummy.sql` — sección
+   — igual patrón que 010).
+9. Aplicar `migraciones/010_capacidades_tenants_dummy.sql` — sección
    `nymoflow_core` y sección `nymoflow_gold` por separado.
 10. Sergio o Daniel activan `reglas_negocio/<slug>.py` de los tenants
     dummy cuando quieran empezar a poblar `indicadores` de esos tenants

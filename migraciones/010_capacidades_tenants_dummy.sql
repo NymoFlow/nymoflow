@@ -1,9 +1,14 @@
--- Migración 009 — Aprovisiona las tablas de capacidades para los 4
+-- Migración 010 — Aprovisiona las tablas de capacidades para los 4
 -- tenants dummy (tenant_002..tenant_005) y siembra 1 capacidad semilla
 -- por tenant, derivada de la Biblia del cliente de ese tenant
 -- (laboratorio-tenants/tenant_00X/BIBLIA.md, sección 8).
 --
--- Ámbito y criterio (mismo que migraciones/008):
+-- Renumerada de 009 a 010 el 2026-09-05 al mergear con el trabajo de
+-- Daniel: `008` ya estaba tomado por `008_tenant_users_compartido.sql`,
+-- lo que corrió a esta migración (antes 009) y a `009_capacidades_gold.sql`
+-- (antes 008) un número cada una.
+--
+-- Ámbito y criterio (mismo que migraciones/009):
 -- - Cada capacidad vive en el esquema del CLIENTE en nymoflow_core, no
 --   en `compartido` (docs/11 sección 5).
 -- - Cada `resultados` vive en el esquema del CLIENTE en nymoflow_gold.
@@ -18,11 +23,11 @@
 --   arriesga insertar `plan_ejecucion` malformados (el bug real de la
 --   auditoría 2026-08-11: un plan mal genera KeyError sin capturar).
 -- - UUIDs de tenants se consultan de compartido.tenants -- no se
---   codifican duros como en 008, porque los dummies tienen UUIDs
+--   codifican duros como en 009, porque los dummies tienen UUIDs
 --   aleatorios que no queremos que la migración conozca.
 --
 -- Repetir esta misma estructura por cada tenant nuevo que necesite
--- capacidades. tenant_001 (tienda_prueba) ya está cubierto por 008.
+-- capacidades. tenant_001 (tienda_prueba) ya está cubierto por 009.
 
 -- ========== nymoflow_core (esquemas tenant_002..005) ==========
 -- (conectar con: psql -U n8n_flow -d nymoflow_core)
@@ -192,7 +197,7 @@ END $$;
 --    pregunta algo nuevo y el servicio-razonamiento sugiere una capacidad
 --    (docs/16 sección "aprobación admin" -- requiere revisar y activar).
 -- 2. Manualmente vía INSERT si un admin decide sembrar una capacidad de
---    entrada (mismo patrón que las 5 de tienda_prueba en 008 y las 4
+--    entrada (mismo patrón que las 5 de tienda_prueba en 009 y las 4
 --    semilla de acá). En este caso, validar el `plan_ejecucion` contra
 --    servicio-razonamiento/motor_ejecucion.py antes de confiar en él --
 --    un plan mal formado tira KeyError sin capturar (bug real de

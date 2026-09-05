@@ -1,5 +1,12 @@
--- Migración 008 — Etapa 3 (Silver → Gold): capacidades, perfil del
+-- Migración 009 — Etapa 3 (Silver → Gold): capacidades, perfil del
 -- cliente, log de ejecución y la tabla de resultados en Gold.
+--
+-- Renumerada de 008 a 009 el 2026-09-05 al mergear con el trabajo de
+-- Daniel: `008` ya estaba tomado por `008_tenant_users_compartido.sql`
+-- (aplicada contra el servidor real). Esa migración también mueve
+-- `tenant_users` de `tienda_prueba` a `compartido` -- la referencia a
+-- `tienda_prueba.tenant_users(id)` de abajo se corrige a
+-- `compartido.tenant_users(id)` por lo mismo.
 -- Ver docs/21-etapa-silver-gold.md y docs/22-runbook-silver-gold-daniel.md.
 --
 -- IMPORTANTE — a diferencia de migraciones/006/007, esta SÍ carga datos
@@ -119,7 +126,7 @@ CREATE TABLE tienda_prueba.capacidades_propuestas (
   validaciones_necesarias TEXT,
   tipo_ejecucion TEXT NOT NULL DEFAULT 'lectura',
   status TEXT NOT NULL DEFAULT 'pendiente_revision',
-  revisado_por UUID REFERENCES tienda_prueba.tenant_users(id),
+  revisado_por UUID REFERENCES compartido.tenant_users(id),
   revisado_at TIMESTAMPTZ,
   capacidad_id UUID REFERENCES tienda_prueba.capacidades(id),
   created_at TIMESTAMPTZ DEFAULT now()

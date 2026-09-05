@@ -74,6 +74,8 @@ No es un concepto nuevo — es exactamente lo que `docs/11`-`13` ya construyeron
 | se prueba antes de darla por buena | `status='en_observacion'` (recién creada) → `'activa'` (madura) — ya existe en `docs/11`, es justo el "se va a tener que probar" que pediste |
 | separada por cliente | `tenant_id NOT NULL`, siempre — **nunca compartida entre tenants del mismo rubro** |
 
+**Dónde vive cada tabla de `nymoflow_core`** (compartido vs. por cliente) — ver sección 8, ya actualizada con el movimiento de `tenant_users` a `compartido` (`migraciones/008`, 2026-09-03).
+
 **Corrección respecto a la versión anterior de este documento**: acá decía que `capacidades` vivía en `nymoflow_core.compartido`, compartida entre tenants del mismo rubro. Eso contradice tanto la arquitectura ya dictada como la propia tabla de `docs/11` (`tenant_id NOT NULL REFERENCES tenants(id)`, con el comentario explícito "nunca compartida entre tenants"). Era un boceto viejo que quedó desalineado — corregido: **`capacidades` vive en `nymoflow_core.<cliente>`**, como el resto de las tablas por cliente (`source_mappings`, `tenant_data_dictionary`, `perfil_observaciones`). Lo único que sí se comparte entre tenants del mismo rubro es `catalogo_formulas` (si se retoma esa idea más adelante) — nunca `capacidades`.
 
 **Dos orígenes, sin cambios respecto a `docs/11`**:
@@ -102,7 +104,7 @@ CREATE TABLE <esquema_cliente>.resultados (
   veces_consultado INT NOT NULL DEFAULT 0
 );
 -- Índice único por expresión, no UNIQUE simple sobre entity_id -- ver
--- nota debajo y migraciones/008.
+-- nota debajo y migraciones/009.
 CREATE UNIQUE INDEX idx_resultados_unico ON <esquema_cliente>.resultados (
   tenant_id, capacidad_id, parametros_usados,
   COALESCE(entity_id, '00000000-0000-0000-0000-000000000000'::uuid)
@@ -162,18 +164,19 @@ Seguridad: mismo criterio que `docs/19` secciones 7-8 (historial de n8n + logs p
 
 ## 8. Estructura completa de `nymoflow_core`, actualizada
 
-**`<cliente>`** (uno por cliente, nunca cruzado — **`capacidades` vive acá, no en `compartido`, ver sección 3**):
-- `tenant_users`, `tenant_integrations`, `source_mappings`, `tenant_data_dictionary`, `conversations`, `solicitudes_pendientes` (`docs/17`/`18`)
-- `perfil_observaciones` — identidad, objetivos y patrones del cliente (sección 2)
-- `capacidades`, `capacidades_propuestas` (`docs/11`, movidas acá desde `compartido`)
-- `capacidad_ejecuciones` — log de ejecución (sección 6)
-
 **`compartido`** (entre todos los tenants, sin datos de negocio de ninguno):
 - `tenants` — registro de todos los clientes
+- `tenant_users` — directorio de quién puede escribir y de qué cliente es cada uno (movido acá 2026-09-03, `migraciones/008` — un solo número de WhatsApp compartido para todos los clientes, se identifica el tenant por el teléfono de quien escribe; no es dato de negocio sensible, es routing, mismo criterio que `tenants`)
+
+**`<cliente>`** (uno por cliente, nunca cruzado — **`capacidades` vive acá, no en `compartido`, ver sección 3**):
+- `tenant_integrations`, `source_mappings`, `tenant_data_dictionary`, `conversations`, `solicitudes_pendientes` (`docs/17`/`18`) — estas sí son específicas de cada cliente (credenciales de sus integraciones, su propio historial de conversación), a diferencia de `tenant_users`
+- `perfil_observaciones` — identidad, objetivos y patrones del cliente (sección 2)
+- `capacidades`, `capacidades_propuestas` (`docs/11`, nunca en `compartido`)
+- `capacidad_ejecuciones` — log de ejecución (sección 6)
 
 ## 9. Qué falta para cerrar esta etapa
 
-- [ ] Aplicar `migraciones/008_capacidades_gold.sql` — crea `capacidades` (con las 5 reales del piloto ya cargadas, mismo `plan_ejecucion` que corre hoy), `capacidades_propuestas`, `perfil_observaciones`, `capacidad_ejecuciones` (`nymoflow_core.tienda_prueba`) y `resultados` (`nymoflow_gold.tienda_prueba`) — ver `docs/22` paso 1
+- [ ] Aplicar `migraciones/009_capacidades_gold.sql` (renumerada de 008 el 2026-09-05, `008` ya tomado por `008_tenant_users_compartido.sql`) — crea `capacidades` (con las 5 reales del piloto ya cargadas, mismo `plan_ejecucion` que corre hoy), `capacidades_propuestas`, `perfil_observaciones`, `capacidad_ejecuciones` (`nymoflow_core.tienda_prueba`) y `resultados` (`nymoflow_gold.tienda_prueba`) — ver `docs/22` paso 1
 - [ ] Endpoint `POST /recalcular` en `servicio-razonamiento` — coordinación con quien trabaje `docs/11`-`13`, toca `motor_ejecucion.py` directo; agregar la escritura en `capacidad_ejecuciones` y en `resultados` (con procedencia) como parte de este endpoint
 - [ ] Endpoint `POST /perfil/analizar` en `servicio-razonamiento`
 - [ ] Proceso de onboarding (manual, sección 2) para registrar identidad/objetivos de un cliente nuevo — hoy no existe ni siquiera como formulario informal

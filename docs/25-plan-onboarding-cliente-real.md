@@ -70,7 +70,7 @@ Cada iteración cubre 6 puntos A-F:
 - **E. Producir el diccionario del cliente** (`diccionario_cliente_<slug>.md`)
 - **F. Si la entrevista revela reglas/capacidades nuevas, actualizar**
   `servicio-normalizacion/reglas_negocio/<slug>.py` y
-  `migraciones/009_capacidades_tenants_dummy.sql`
+  `migraciones/010_capacidades_tenants_dummy.sql`
 
 ### Cierre
 
@@ -84,7 +84,8 @@ Cada iteración cubre 6 puntos A-F:
   subidos a Drive (17 archivos verificados por API)
 - Biblias por tenant (`laboratorio-tenants/tenant_00X/BIBLIA.md`) — 4
 - Reglas de Silver + catálogo + runner (`servicio-normalizacion/reglas_negocio/`)
-- Migración 009 (capacidades semilla dummies) escrita
+- Migración 010 (capacidades semilla dummies, renumerada de 009 el
+  2026-09-05 al mergear con Daniel) escrita
 - Doc/24 (para Daniel) escrito
 - Merge conflict de README.md resuelto
 

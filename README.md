@@ -78,7 +78,7 @@ Este README es el único índice de documentación estratégica — no hay otro 
 - [docs/19-etapa-bronze-silver.md](./docs/19-etapa-bronze-silver.md) / [docs/20-runbook-bronze-silver-daniel.md](./docs/20-runbook-bronze-silver-daniel.md) — procesamiento Bronze→Silver sobre las 4 bases por capa (`docs/17`): normalización, reglas de negocio e indicadores
 - [docs/21-etapa-silver-gold.md](./docs/21-etapa-silver-gold.md) / [docs/22-runbook-silver-gold-daniel.md](./docs/22-runbook-silver-gold-daniel.md) — Silver→Gold vía capacidades (`docs/11`), el perfil del cliente (identidad, objetivos, patrones) y cómo se llena Gold con procedencia
 - [docs/23-plan-de-trabajo-bronze-silver-gold.md](./docs/23-plan-de-trabajo-bronze-silver-gold.md) — consolida los checklists de `docs/17`/`19`/`21` en un solo orden de ejecución: qué depende de qué, quién (Sergio/Daniel), y el próximo paso concreto
-- [docs/24-laboratorio-datos-reales-y-reglas.md](./docs/24-laboratorio-datos-reales-y-reglas.md) — los 5 tenants dummy pasaron a datos públicos reales (UCI, Northwind, Hotel Booking), biblias por tenant, reglas de Silver por tenant, y capacidades semilla (migración 009)
+- [docs/24-laboratorio-datos-reales-y-reglas.md](./docs/24-laboratorio-datos-reales-y-reglas.md) — los 5 tenants dummy pasaron a datos públicos reales (UCI, Northwind, Hotel Booking), biblias por tenant, reglas de Silver por tenant, y capacidades semilla (migración 010)
 - [schema.sql](./schema.sql) — schema Postgres ejecutable, debe mantenerse igual a la sección 3 de `06-arquitectura-tecnica.md`
 - [BITACORA.md](./BITACORA.md) — log real de lo ejecutado en el servidor, sesión por sesión, con lo que sí quedó corriendo y lo que sigue pendiente
 

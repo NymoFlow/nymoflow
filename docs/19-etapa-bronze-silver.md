@@ -76,7 +76,11 @@ Por cada archivo/dato nuevo que llega de n8n:
 
 Termina ahí — la Etapa A nunca calcula agregados ni aplica reglas de negocio del cliente. Eso es la Etapa B, sección 4.
 
-**Nota honesta sobre lo que falta de verdad**: las funciones puras — `proponer_mapeo`, `normalizar_entidades`, `normalizar_eventos`, `validar_mapeo_estructura` — no tocan la base de datos, ya están construidas y usadas en el laboratorio de 4 tenants dummy, y se reutilizan tal cual. El código que las envuelve (`aterrizar_en_bronze`, `normalizar_a_silver`, `conectar_tenant`, en `laboratorio-tenants/ingesta.py`) **ya se separó por capa** (sección 1.1) — eso ya no es trabajo pendiente. Lo que sí sigue pendiente: (a) exponer `normalizar_a_silver()` como segundo endpoint HTTP en `servicio-normalizacion/` — el de `aterrizar_en_bronze()` (`/aterrizar`) ya está construido y desplegado, ver nota 2026-08-28 arriba; (b) la validación de tipo/formato del punto 4; (c) crear `tenant_data_dictionary` en la estructura de 4 bases nueva, en el servidor real — la migración ya existe (`migraciones/007`), pero no se ha aplicado a ningún Postgres real todavía.
+**Nota honesta sobre lo que falta de verdad**: las funciones puras — `proponer_mapeo`, `normalizar_entidades`, `normalizar_eventos`, `validar_mapeo_estructura` — no tocan la base de datos, ya están construidas y usadas en el laboratorio de 4 tenants dummy, y se reutilizan tal cual. El código que las envuelve (`aterrizar_en_bronze`, `normalizar_a_silver`, `conectar_tenant`, en `laboratorio-tenants/ingesta.py`) **ya se separó por capa** (sección 1.1) — eso ya no es trabajo pendiente. Lo que sí sigue pendiente: (a) ~~exponer `normalizar_a_silver()` como segundo endpoint HTTP en `servicio-normalizacion/`~~ — **hecho 2026-09-04**, `/normalizar`, probado de punta a punta con un archivo real; (b) la validación de tipo/formato del punto 4; (c) ~~crear `tenant_data_dictionary`~~ — **hecho 2026-09-04**, para los 5 (incluidos los 4 dummy, que se asumía no la necesitaban — sí la necesitan, `normalizar_a_silver()` la exige sin condición).
+
+**3 bugs reales encontrados 2026-09-04, primera vez que `proponer_mapeo()` corrió contra la API real de Claude** (`docs/13` Fase 5 ya lo marcaba pendiente — nunca se había probado, solo la parte pura tenía prueba automatizada): (1) el schema JSON de `columnas` era un objeto de claves libres (`{"type": "object"}`) — Anthropic no soporta eso en salida estructurada, en ninguna forma (ni siquiera `additionalProperties` tipado); se rediseñó como lista de `{campo_canonico, columna_origen}`, convertida a dict en Python después de recibir la respuesta, sin que el resto del código note la diferencia. (2) `max_tokens=1024` se quedaba corto con el formato nuevo (más verboso) y cortaba el JSON a mitad de un string. (3) Ver más abajo, `tenant_data_dictionary`. Detalle completo en los comentarios de `ingesta.py::proponer_mapeo()`.
+
+**Hallazgo real sin resolver, `docs/23` tarea B14**: `pd.read_excel()` sin `sheet_name` siempre lee la primera hoja — `tenant_002/productos.xlsx` tiene el catálogo real en la segunda a propósito (dato de laboratorio realista, ver su `README.md`). Necesita diseño, no un parche apurado.
 
 ## 4. Etapa B — reglas de negocio e indicadores, en detalle
 
@@ -165,6 +169,33 @@ CREATE UNIQUE INDEX idx_indicadores_unico ON <esquema_cliente>.indicadores (
 - [ ] Agregar `error_mensaje TEXT` a `raw_ingestions`
 - [ ] Rol de Postgres propio para `servicio-normalizacion`
 - [ ] Validación de `slug` contra `compartido.tenants` antes de cada escritura
+
+## 10. Documentos no tabulares (PDF hoy) — dos caminos posibles para Gold, decisión de sesión 2026-08-29
+
+Encontrado en vivo probando A8 con una factura real de `tenant_005`: `aterrizar_en_bronze()` asumía que todo archivo era `.xlsx`/`.csv` — un PDF revienta al intentar leerlo con `pandas.read_csv`. Esto expuso una decisión de arquitectura real, no solo un bug puntual.
+
+**Bronze**: para cualquier archivo que no sea tabular (hoy: `.pdf`), `_aterrizar_no_tabular()` aterriza **un** registro de metadata (`fileName`, `contentType`, `size`, `sha256`) — no hay filas que extraer, el documento completo es la unidad. `sha256` es lo que agrega valor real: detecta un archivo repetido sin abrirlo.
+
+**Silver/Gold — la bifurcación real**:
+
+```
+Documento → Bronze (original + metadata) → Silver ┬→ Dato estructurable → entities/events/capacidades (YA EXISTE)
+                                                    └→ Texto documental   → vectorial/RAG (NO EXISTE, sin caso real)
+```
+
+Se evaluó (propuesta de sesión) un pipeline tipo RAG completo — extracción por página, chunks semánticos, embeddings, `pgvector` — y se descartó **para este caso** después de revisar `docs/taller-pdf-a-tabla.md`: la oferta comercial que ya existe para facturas de compra pide 8 campos fijos (número, fecha, NIT, proveedor, subtotal, IVA, total, concepto), no búsqueda semántica sobre texto libre. Embeddings resuelve preguntas abiertas sobre documentos largos y no estructurados ("¿qué dice la cláusula 5?") — una factura corta con forma casi fija no es ese problema, y agregar una base vectorial + costo de embeddings + lógica de retrieval nueva sin un caso real esperando del otro lado sería infraestructura sin uso.
+
+**Construido (facturas de compra, camino "estructurable")**, todo en `laboratorio-tenants/ingesta.py`:
+- `extraer_factura_pdf()` — mismo patrón que `proponer_mapeo()` (Claude, salida con JSON schema, nunca se aplica en silencio), pero la fuente es el documento completo, no columnas.
+- `_validar_extraccion_factura()` — rechaza la extracción si falta `fecha_emision`/`total` (ambos requeridos por el schema de `events`) en vez de insertar un dato inventado o dejar que Postgres reviente con un error de columna.
+- `normalizar_factura_a_silver()` — el proveedor es `entities.entity_type='proveedor'` (upsert por NIT, idempotente), la compra un `events.event_type='compra'` enlazado a esa entidad — **sin tablas nuevas**, mismo modelo genérico que ya usan los archivos tabulares. Con esto, "cuánto le compré a este proveedor" o "cuánto gasté en insumos este mes" ya las responde el motor de capacidades existente sumando `events.amount` — no hace falta nada nuevo en Gold.
+- `procesar_factura_compra()` — orquesta Bronze + extracción + Silver, mismo rol que `cargar_archivo()` para tabulares. Expuesto en `servicio-normalizacion` `/aterrizar` (bifurca por extensión) — a diferencia de los archivos tabulares, acá Bronze+Silver van en la misma llamada HTTP (un documento único no tiene la misma ventaja de separar "aterrizar" de "normalizar" en dos pasos que sí tiene un archivo grande con miles de filas).
+
+**Probado de punta a punta contra el servidor real** (2026-08-29): factura real de `tenant_005` → proveedor y evento de compra correctos en Silver (NIT, fecha, monto, número de factura coincidiendo con el nombre del archivo; `iva: null` cuando la factura no lo detalla, no inventado).
+
+**Gap real encontrado en la misma prueba, no corregido todavía — anotado, no bloqueante**: ni `normalizar_factura_a_silver()` ni `normalizar_a_silver()` (el camino tabular) deduplican eventos — solo las entidades tienen upsert idempotente por `external_id`. Si el mismo archivo se procesa dos veces (reintento manual, un trigger que dispara doble), quedan 2 eventos idénticos, doble-contando en cualquier suma de Gold. No es nuevo de esta sesión — ya era así para eventos tabulares — pero se hizo visible al reprocesar la misma factura durante las pruebas. Antes del primer cliente real con datos que importen de verdad: agregar una clave de deduplicación a `events` (ej. `UNIQUE(tenant_id, entity_id, event_type, event_date, amount)` con `ON CONFLICT DO NOTHING`, o algo más específico como `numero_factura` para compras).
+
+**Texto documental (vectorial/RAG) — explícitamente NO construido, candidato futuro identificado**: `notas_agenda.txt` de `tenant_004` (texto libre, sin columnas) es el caso más cercano que ya existe en el laboratorio, pero tampoco tiene parser todavía. Se construye cuando exista un caso real que necesite preguntas abiertas sobre texto largo — no antes.
 
 ## Siguiente etapa (aparte, ya bocetada pero no al mismo nivel de esta)
 
