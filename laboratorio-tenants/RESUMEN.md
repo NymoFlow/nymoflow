@@ -205,3 +205,9 @@ Qu� pas� cada d�a en los 4 tenants dummy, en texto plano � sin necesidad de abri
 - **Transportes El Dorado** (`tenant_003`): 25 pedidos nuevos (4 con prioridad alta)
 - **Spa & Estética Bella Vida** (`tenant_004`): 7 citas nuevas (0 canceladas, 1 no-show)
 - **Comercializadora San José** (`tenant_005`): sin corte hoy (próximo en ~3 días)
+
+## 2026-09-30
+- **Minimercado La Colonial** (`tenant_002`): 18 ventas nuevas (0 devoluciones)
+- **Transportes El Dorado** (`tenant_003`): 16 pedidos nuevos (4 con prioridad alta)
+- **Spa & Estética Bella Vida** (`tenant_004`): 10 citas nuevas (2 canceladas, 0 no-show)
+- **Comercializadora San José** (`tenant_005`): sin corte hoy (próximo en ~2 días)
